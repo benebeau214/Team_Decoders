@@ -67,5 +67,6 @@ def test_real_mode_sends_prompt_and_returns_text(monkeypatch):
     create_message.assert_called_once_with(
         model="test-model",
         max_tokens=256,
+        system=llm_client.SYSTEM_PROMPT,
         messages=[{"role": "user", "content": "example"}],
     )
