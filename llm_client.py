@@ -8,8 +8,8 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-def _is_mock_enabled() -> bool:
-    return os.getenv("USE_MOCK", "true").strip().lower() in {"true", "1", "yes"}
+# Read once at startup; mock mode is the default until the API is connected.
+USE_MOCK = os.getenv("USE_MOCK", "true").strip().lower() in {"true", "1", "yes"}
 
 # Mock 응답의 자유 서술 필드 앞에 붙여 화면에서 실제 분석 결과와 구분한다.
 # 원문 인용 검증을 받는 필드(quote, 특수관계자 거래 필드)에는 붙이지 않는다.
@@ -148,6 +148,6 @@ def _real_llm_call(prompt: str) -> str:
 
 def llm_call(prompt: str) -> str:
     """Route to mock or real LLM while preserving the string response contract."""
-    if _is_mock_enabled():
+    if USE_MOCK:
         return _mock_llm_call(prompt)
     return _real_llm_call(prompt)
