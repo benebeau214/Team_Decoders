@@ -1,74 +1,99 @@
+"""Native widget tests using explicit UI preview; no actual API calls."""
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 from streamlit.testing.v1 import AppTest
+from franchise_checkup import app
+from franchise_checkup.ui_backend import Backend
 
-import franchise_checkup.app as app_module
-from franchise_checkup.app import format_percent, get_upload_signature
-
-
-APP_PATH = Path(app_module.__file__).resolve()
+APP_PATH = Path(app.__file__).resolve()
 
 
-def visible_text(at: AppTest) -> str:
-    """AppTest 화면에 표시된 주요 텍스트를 하나의 문자열로 모은다."""
-    element_names = (
-        "title",
-        "header",
-        "subheader",
-        "markdown",
-        "caption",
-        "text",
-        "info",
-        "warning",
-        "error",
-        "success",
-    )
-    values: list[str] = []
-
-    for element_name in element_names:
-        for element in getattr(at, element_name):
-            values.append(str(element.value))
-
-    return "\n".join(values)
+def key(brand, prefix):
+    digest = hashlib.sha256(brand.encode()).hexdigest()
+    return prefix + digest[:20 if prefix == "ui_brand_" else 12]
 
 
-def test_initial_screen_requests_csv_upload() -> None:
-    """업로드 전에는 필수 CSV 안내를 표시하고 앱 오류가 발생하지 않는다."""
-    at = AppTest.from_file(str(APP_PATH), default_timeout=10).run()
+def visible_text(at):
+    return "\n".join(str(e.value) for kind in ("title", "header", "subheader", "markdown", "caption", "text", "info", "warning", "error", "success") for e in getattr(at, kind))
 
+
+def check(at):
     assert not at.exception
-    assert "필수 CSV 파일 5종" in visible_text(at)
+    return at
 
 
-@pytest.mark.parametrize(
-    ("value", "expected"),
-    [
-        (12.345, "12.3%"),
-        (0, "0.0%"),
-        (None, "확인 필요"),
-        ("not-a-number", "확인 필요"),
-        (float("nan"), "확인 필요"),
-        (float("inf"), "확인 필요"),
-    ],
-)
-def test_format_percent(value: object, expected: str) -> None:
-    """백분율 표시 함수가 정상 숫자와 잘못된 값을 구분한다."""
-    assert format_percent(value) == expected
+@pytest.fixture
+def ui(monkeypatch):
+    monkeypatch.setenv("UI_PREVIEW", "true")
+    return check(AppTest.from_file(str(APP_PATH), default_timeout=20).run())
 
 
-def test_upload_signature_is_order_independent_and_content_sensitive() -> None:
-    """파일 순서에는 영향받지 않고 파일 내용 변경은 감지한다."""
-    file_a = SimpleNamespace(name="a.csv", getvalue=lambda: b"a,1")
-    file_b = SimpleNamespace(name="b.csv", getvalue=lambda: b"b,2")
-    changed_a = SimpleNamespace(name="a.csv", getvalue=lambda: b"a,changed")
+@pytest.mark.parametrize("value,expected", [(12.345, "12.3%"), (0, "0.0%"), (None, "확인 필요"), ("bad", "확인 필요"), (float("nan"), "확인 필요"), (float("inf"), "확인 필요")])
+def test_format_percent(value, expected):
+    assert app.format_percent(value) == expected
 
-    assert get_upload_signature([file_a, file_b]) == get_upload_signature(
-        [file_b, file_a]
-    )
-    assert get_upload_signature([file_a, file_b]) != get_upload_signature(
-        [changed_a, file_b]
-    )
+
+def test_initial_screen_brand_search_no_upload(ui):
+    assert "브랜드 탐색" in visible_text(ui)
+    assert "UI PREVIEW" in visible_text(ui)
+    assert ui.session_state["brand_diagnosis"] is None
+    check(ui.text_input(key="ui_brand_query").set_value("피자").run())
+    assert "검색 결과 1개" in visible_text(ui)
+
+
+def test_native_ui_flow_and_call_counts(ui, monkeypatch):
+    calls = {"diagnosis": 0, "simulation": 0, "report": 0}
+    for name in calls:
+        original = getattr(Backend, name)
+        def wrapped(self, *args, _name=name, _fn=original, **kwargs):
+            calls[_name] += 1
+            return _fn(self, *args, **kwargs)
+        monkeypatch.setattr(Backend, name, wrapped)
+    check(ui.button(key=key("데모 카페", "ui_brand_")).click().run())
+    assert calls == {"diagnosis": 1, "simulation": 0, "report": 0}
+    check(ui.button(key="ui_next_simulation").click().run())
+    assert calls == {"diagnosis": 1, "simulation": 1, "report": 0}
+    check(ui.button(key="ui_generate_report").click().run())
+    assert calls["report"] == 1 and ui.session_state["report_status"] == "mock"
+    check(ui.button(key="ui_generate_report").click().run())
+    assert calls["report"] == 1
+    check(ui.number_input(key=key("데모 카페", "ui_invest_") + "_loan_rate").set_value(7.0).run())
+    assert calls == {"diagnosis": 1, "simulation": 2, "report": 1}
+    assert ui.session_state["report_result"] is None
+    check(ui.button(key="ui_go_diagnosis").click().run())
+    check(ui.button(key="ui_next_simulation").click().run())
+    assert calls == {"diagnosis": 1, "simulation": 2, "report": 1}
+    assert ui.number_input(key=key("데모 카페", "ui_invest_") + "_loan_rate").value == 7.0
+    check(ui.button(key="ui_go_explore").click().run())
+    check(ui.button(key=key("데모 미매핑", "ui_brand_")).click().run())
+    assert calls == {"diagnosis": 2, "simulation": 2, "report": 1}
+    assert "판정 불가" in visible_text(ui)
+    assert ui.session_state["simulation_result"] is None
+
+
+def test_data_load_failure_recoverable(monkeypatch):
+    monkeypatch.setenv("UI_PREVIEW", "true")
+    def fail(self, root):
+        raise FileNotFoundError("private internal detail")
+    monkeypatch.setattr(Backend, "load", fail)
+    at = check(AppTest.from_file(str(APP_PATH), default_timeout=20).run())
+    assert "분석 자료를 불러오지 못했습니다" in visible_text(at)
+    assert "private internal detail" not in visible_text(at)
+
+
+def test_missing_or_wrong_year_benchmark_suppresses_grade():
+    signal = {"item": "부채비율", "level": "높음", "benchmark": {"status": "available", "reference_year": 2024, "value": 100, "industry_code": "G46", "mapping_status": "confirmed"}}
+    assert app.benchmark_view(signal, 2025)[1] == "판정 불가"
+    signal["benchmark"]["reference_year"] = 2025
+    assert app.benchmark_view(signal, 2025)[1] == "높음"
+    assert app.benchmark_view({"item": "부채비율", "level": "위험"}, 2025)[1] == "판정 불가"
+
+
+def test_payback_missing_and_rounded_boundary():
+    assert app.describe_payback(float("nan"), True, -10).startswith("회수 불가")
+    assert app.describe_payback(float("nan"), True, None) == "회수 기간 확인 필요"
+    assert app.describe_payback(60.0, True, 100).startswith("회수 불확실")

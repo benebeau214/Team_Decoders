@@ -1,0 +1,121 @@
+/* Native Streamlit widgets remain interactive. CSS styles layout/read-only content only. */
+:root { --fc-navy:#123564; --fc-ink:#172033; --fc-muted:#64748b; --fc-border:#dce4ed; }
+[data-testid="stAppViewContainer"] .block-container {max-width:1120px; padding:2.1rem 2.4rem 3.5rem;}
+[data-testid="stVerticalBlock"] {gap: .9rem;}
+[data-testid="stMarkdownContainer"] {overflow-wrap:anywhere;}
+.fc-header {display:flex; align-items:center; gap:12px; padding:0 0 18px; border-bottom:1px solid var(--fc-border); color:var(--fc-navy);}
+.fc-header strong {font-size:18px; letter-spacing:-.045em;}
+.fc-logo {display:grid; place-items:center; background:var(--fc-navy); color:white; width:32px; height:32px; border-radius:8px; font-size:20px;}
+.fc-header-sub {margin-left:auto; font-size:12px; color:var(--fc-muted);}
+.fc-hero {padding:36px 32px; margin:10px 0 14px; background:#f0f5fa; border:1px solid #dce7f1; border-radius:14px; color:var(--fc-ink);}
+.fc-hero h1 {font-size:clamp(26px,3.5vw,38px); line-height:1.32; letter-spacing:-.045em; margin:12px 0 10px; color:var(--fc-ink); font-weight:750;}
+.fc-hero p {font-size:15px; line-height:1.8; max-width:660px; color:#43556c; margin:0; word-break:keep-all;}
+.fc-kicker {font-size:12px; letter-spacing:.065em; color:#526d91; font-weight:700; margin-bottom:8px;}
+.fc-section {display:flex; align-items:flex-start; gap:12px; margin:28px 0 5px;}
+.fc-number {flex:none; display:grid; place-items:center; width:32px; height:32px; border-radius:9px; background:var(--fc-navy); color:white; font-weight:700; font-size:13px;}
+.fc-section h2 {font-size:23px; line-height:1.45; margin:0; padding:0; letter-spacing:-.035em; font-weight:700;}
+.fc-section p {font-size:14px; line-height:1.7; color:var(--fc-muted); margin:4px 0 0;}
+.fc-brand {min-height:90px;}
+.fc-brand span {font-size:12px; color:#64748b;}
+.fc-brand h3, .fc-h3 {font-size:18px!important; line-height:1.5!important; font-weight:700!important; margin:5px 0 8px!important; padding:0!important; letter-spacing:-.025em;}
+.fc-brand p {font-size:13px; color:#64748b; margin:0;}
+.fc-text {font-size:15px; line-height:1.8; margin:0; white-space:pre-wrap; overflow-wrap:anywhere; word-break:keep-all;}
+.fc-metric {min-height:82px;}
+.fc-metric-head {display:flex; flex-wrap:wrap; justify-content:space-between; gap:6px; align-items:center; font-weight:650; font-size:15px;}
+.fc-level {display:inline-flex; font-size:12px; line-height:1.4; padding:5px 9px; border-radius:7px; white-space:nowrap; font-weight:700;}
+.fc-level.low {background:#eaf5ef; color:#16643c;}
+.fc-level.medium {background:#fff3df; color:#92550b;}
+.fc-level.high {background:#fce8e8; color:#a52a2a;}
+.fc-level.unknown {background:#eef2f6; color:#475569;}
+.fc-value {font-size:30px; font-weight:750; line-height:1.35; letter-spacing:-.035em; margin-top:10px; font-variant-numeric:tabular-nums;}
+.fc-fact {font-size:13px; line-height:1.5; margin:4px 0 0; color:#64748b;}
+[data-testid="stVerticalBlockBorderWrapper"] {border-radius:12px;}
+[data-testid="stButton"] button {min-height:42px; font-weight:650; border-radius:8px;}
+[data-testid="stButton"] button[kind="primary"] {background:#123564; color:#fff; border-color:#123564;}
+[data-testid="stButton"] button[kind="primary"]:hover {background:#244d7a; border-color:#244d7a;}
+[data-testid="stButton"] button:disabled {opacity:.55;}
+[data-testid="stMetricValue"] {font-size:25px; font-weight:700;}
+[data-testid="stCaptionContainer"] {line-height:1.65;}
+@media(max-width:700px) { [data-testid="stAppViewContainer"] .block-container {padding:1rem 1rem 2.5rem;} .fc-hero {padding:24px 18px;} .fc-header-sub {display:none;} .fc-section {margin-top:20px;} .fc-value {font-size:26px;} }
+@media(prefers-color-scheme:dark) { .fc-header {color:#7fa8dd;} .fc-section p,.fc-brand p,.fc-brand span,.fc-fact,.fc-kicker {color:#8294ab;} }
+
+/* Home v2 — centered, Figma-inspired native brand explorer. */
+[data-testid="stSidebar"],
+[data-testid="stSidebarCollapsedControl"],
+[data-testid="collapsedControl"],
+[data-testid="stSidebarCollapseButton"],
+[data-testid="stExpandSidebarButton"] { display:none !important; }
+
+[data-testid="stAppViewContainer"]:has(.st-key-home_page) .block-container {
+  max-width:1120px; padding: 24px 32px 32px;
+}
+/* The native Streamlit header is hidden; the app provides its own masthead. */
+[data-testid="stHeader"] { display:none !important; }
+[data-testid="stAppViewContainer"]:has(.st-key-home_page) .fc-header {
+  padding: 8px 0 18px; gap:12px;
+}
+.st-key-home_page { --home-ink:#172033; --home-muted:#64748b; --home-navy:#123564; --home-line:#e2e8f0; }
+.st-key-home_page .fc-home-hero { text-align:center; padding: clamp(35px,5.5vw,76px) 0 14px; }
+.st-key-home_page .fc-home-eyebrow { font-size:15px; font-weight:500; line-height:1.6; color:#64748b; margin:0 0 12px; }
+.st-key-home_page .fc-home-hero h1 { font-size:clamp(27px,3.4vw,36px); line-height:1.35; font-weight:750; letter-spacing:-.045em; padding:0; margin:0 0 12px; color:var(--home-ink); word-break:keep-all; }
+.st-key-home_page .fc-home-description { font-size:15px; line-height:1.8; color:#475569; margin:0; word-break:keep-all; }
+.st-key-home_search { width:100%; max-width:560px; margin:0 auto 24px; align-self:center; }
+.st-key-home_search [data-testid="stTextInput"] { width:100%; }
+.st-key-home_search [data-baseweb="input"] { min-height:56px; border-radius:9px; background:#fff; border:1px solid #cbd5e1; box-shadow:none; }
+.st-key-home_search [data-baseweb="input"]:focus-within { border-color:#315d90; box-shadow:0 0 0 2px #315d901c; }
+.st-key-home_search input { background:#fff; color:#172033; font-size:15px; padding-left:44px !important; min-height:54px; box-sizing:border-box; }
+.st-key-home_search input::placeholder { color:#8190a2; }
+.st-key-home_search [data-baseweb="input"] { position:relative; }
+.st-key-home_search [data-testid="stTextInput"]::before { content:""; pointer-events:none; position:absolute; z-index:2; top:10px; left:13px; width:20px; height:20px; background:no-repeat center/contain url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23315d90' stroke-width='1.8' stroke-linecap='round'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cpath d='m20 20-4-4'/%3E%3C/svg%3E"); }
+.st-key-home_catalog { margin-top:12px; }
+.fc-home-list-heading { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin:0 0 4px; color:#334155; }
+.fc-home-list-heading strong { font-size:15px; font-weight:650; }
+.fc-home-list-heading span { font-size:12px; color:#64748b; }
+.st-key-home_catalog [class*="st-key-ui_brand_"] button {
+  display:flex; flex-direction:column; justify-content:space-between; align-items:flex-start;
+  min-height:128px; padding:20px; gap:10px; text-align:left;
+  background:#fff; border:1px solid #e2e8f0; color:#172033; border-radius:8px; box-shadow:none;
+  transition:background .15s,border-color .15s;
+}
+.st-key-home_catalog [class*="st-key-ui_brand_"] button:hover:not(:disabled) { border-color:#8ca2bd; background:#f8fafc; color:#172033; }
+.st-key-home_catalog [class*="st-key-ui_brand_"] button:focus-visible { outline:2px solid #315d90; outline-offset:2px; }
+.st-key-home_catalog [class*="st-key-ui_brand_"] button [data-testid="stMarkdownContainer"] { width:100%; text-align:left; }
+.st-key-home_catalog [class*="st-key-ui_brand_"] button p { text-align:left !important; font-size:20px; line-height:1.45; font-weight:700; letter-spacing:-.025em; margin:0; word-break:keep-all; }
+.st-key-home_catalog [class*="st-key-ui_brand_"] button::before { content:"가맹본부"; display:block; font-size:12px; color:#64748b; font-weight:400; }
+.st-key-home_catalog [class*="st-key-ui_brand_"] button::after { content:"진단 보기  →"; display:block; font-size:13px; line-height:1.5; color:#174a80; font-weight:650; }
+.st-key-home_catalog [class*="st-key-ui_brand_"] button:disabled::after { content:"연결 준비 중"; color:#64748b; }
+.fc-home-empty { padding:36px 0 12px; text-align:center; color:#64748b; }
+.fc-home-footer { text-align:center; margin-top:8px; padding:8px 0 0; }
+.fc-home-footer p { font-size:13px; line-height:1.8; color:#64748b; margin:0 0 8px; word-break:keep-all; }
+.fc-home-footer .fc-home-disclaimer { font-size:12px; color:#64748b; }
+.st-key-home_tools { max-width:max-content; margin:0 auto; align-self:center; }
+.st-key-home_tools button { border:0; background:transparent; color:#64748b; font-size:12px; min-height:28px; padding:2px 8px; }
+.st-key-home_tools button p { font-size:12px; font-weight:400; }
+/* Keep the original Figma light home palette even if the OS uses dark mode.
+   Only home content is scoped; result pages retain their existing styling. */
+[data-testid="stAppViewContainer"]:has(.st-key-home_page) { background:#fff; color:#172033; }
+[data-testid="stAppViewContainer"]:has(.st-key-home_page) .fc-header { color:#123564; }
+[data-testid="stAppViewContainer"]:has(.st-key-home_page) [data-testid="stHeader"] { background:#fff; }
+@media(max-width:640px) {
+  [data-testid="stAppViewContainer"]:has(.st-key-home_page) .block-container { padding: 20px 16px 32px; }
+  .st-key-home_page .fc-home-hero { padding-top:36px; }
+  .st-key-home_search { margin-bottom:12px; }
+  .st-key-home_catalog [class*="st-key-ui_brand_"] button { min-height:112px; padding:16px; }
+  .fc-home-footer { margin-top:8px; }
+}
+
+/* Home feature guide: edit these pixel values to tune the spacing. */
+.fc-home-guide { margin-top:44px; padding:32px 24px; background:#f7f8fa; border-top:1px solid #e2e8f0; text-align:center; }
+.fc-home-guide h2 { font-size:20px; line-height:28px; margin:0 0 24px; padding:0; color:#172033; letter-spacing:-.025em; }
+.fc-home-features { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:20px; max-width:960px; margin:0 auto; }
+.fc-home-feature { display:flex; flex-direction:column; align-items:center; gap:8px; }
+.fc-home-feature svg { width:24px; height:24px; color:#123564; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; }
+.fc-home-feature h3 { font-size:16px; line-height:24px; margin:0; padding:0; color:#172033; font-weight:650; }
+.fc-home-feature p { font-size:14px; line-height:23px; margin:0; color:#475569; word-break:keep-all; }
+.fc-home-feature span { font-size:12px; line-height:18px; color:#64748b; }
+@media(max-width:640px) { .fc-home-guide { margin-top:28px; padding:24px 16px; } .fc-home-features { grid-template-columns:1fr; gap:24px; } }
+
+/* 제목 옆 앵커 링크 아이콘 숨기기 */
+[data-testid="stHeadingWithActionElements"] a {
+  display: none !important;
+}
