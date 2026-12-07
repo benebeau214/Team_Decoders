@@ -1,0 +1,49 @@
+reference_year,industry_code,industry_name,company_size,metric,statistic,value,unit,available,source_file,pdf_page,printed_page,source_url,source_note
+2024,I56,음식점 및 주점업,전체 기업,operating_margin,aggregate,3.15,%,true,2025년 기업경영분석_책자형 통계편.pdf,277,549-550,https://www.bok.or.kr/portal/bbs/P0000599/view.do?depth=200455&menuNo=200455&nttId=11065774&programType=newsData&relate=Y,2025년 통계편에 재수록된 2024년 업종 지표
+2024,I56,음식점 및 주점업,전체 기업,debt_ratio,aggregate,205.18,%,true,2025년 기업경영분석_책자형 통계편.pdf,277,549-550,https://www.bok.or.kr/portal/bbs/P0000599/view.do?depth=200455&menuNo=200455&nttId=11065774&programType=newsData&relate=Y,2025년 통계편에 재수록된 2024년 업종 지표
+2025,I56,음식점 및 주점업,전체 기업,operating_margin,aggregate,3.30,%,true,2025년 기업경영분석_책자형 통계편.pdf,277,549-550,https://www.bok.or.kr/portal/bbs/P0000599/view.do?depth=200455&menuNo=200455&nttId=11065774&programType=newsData&relate=Y,2025년 업종 지표
+2025,I56,음식점 및 주점업,전체 기업,debt_ratio,aggregate,186.63,%,true,2025년 기업경영분석_책자형 통계편.pdf,277,549-550,https://www.bok.or.kr/portal/bbs/P0000599/view.do?depth=200455&menuNo=200455&nttId=11065774&programType=newsData&relate=Y,2025년 업종 지표
+2024,I56,음식점 및 주점업,전체 기업,operating_margin,q1,-15.0,%,true,2024년 기업경영분석_게시용.pdf,814,813,https://www.bok.or.kr/portal/bbs/P0000599/view.do?menuNo=200455&nttId=10094232,하위 25% 경계값
+2024,I56,음식점 및 주점업,전체 기업,operating_margin,median,0.5,%,true,2024년 기업경영분석_게시용.pdf,814,813,https://www.bok.or.kr/portal/bbs/P0000599/view.do?menuNo=200455&nttId=10094232,중위수
+2024,I56,음식점 및 주점업,전체 기업,operating_margin,q3,6.2,%,true,2024년 기업경영분석_게시용.pdf,814,813,https://www.bok.or.kr/portal/bbs/P0000599/view.do?menuNo=200455&nttId=10094232,상위 25% 경계값
+2024,I56,음식점 및 주점업,전체 기업,debt_ratio,q1,70.6,%,true,2024년 기업경영분석_게시용.pdf,814,813,https://www.bok.or.kr/portal/bbs/P0000599/view.do?menuNo=200455&nttId=10094232,하위 25% 경계값
+2024,I56,음식점 및 주점업,전체 기업,debt_ratio,median,467.9,%,true,2024년 기업경영분석_게시용.pdf,814,813,https://www.bok.or.kr/portal/bbs/P0000599/view.do?menuNo=200455&nttId=10094232,중위수
+2024,I56,음식점 및 주점업,전체 기업,debt_ratio,q3,,%,false,2024년 기업경영분석_게시용.pdf,814,813,https://www.bok.or.kr/portal/bbs/P0000599/view.do?menuNo=200455&nttId=10094232,원문 별표 표시로 산출 불가
+2025,I56,음식점 및 주점업,전체 기업,operating_margin,q1,-13.3,%,true,ECOS Open API,,,https://ecos.bok.or.kr/api/,통계표 501Y086·I56·종합·매출액영업이익률·1분위
+2025,I56,음식점 및 주점업,전체 기업,operating_margin,median,0.7,%,true,ECOS Open API,,,https://ecos.bok.or.kr/api/,통계표 501Y086·I56·종합·매출액영업이익률·2분위
+2025,I56,음식점 및 주점업,전체 기업,operating_margin,q3,6.4,%,true,ECOS Open API,,,https://ecos.bok.or.kr/api/,통계표 501Y086·I56·종합·매출액영업이익률·3분위
+2025,I56,음식점 및 주점업,전체 기업,debt_ratio,q1,67.8,%,true,ECOS Open API,,,https://ecos.bok.or.kr/api/,통계표 501Y086·I56·종합·부채비율·1분위
+2025,I56,음식점 및 주점업,전체 기업,debt_ratio,median,426.1,%,true,ECOS Open API,,,https://ecos.bok.or.kr/api/,통계표 501Y086·I56·종합·부채비율·2분위
+2025,I56,음식점 및 주점업,전체 기업,debt_ratio,q3,,%,false,ECOS Open API,,,https://ecos.bok.or.kr/api/,통계표 501Y086·I56·종합·부채비율·3분위는 공란
+2024,G46,도매 및 상품중개업,전체 기업,operating_margin,aggregate,3.08,%,true,ECOS Open API,,,https://ecos.bok.or.kr/api/StatisticSearch/sample/json/kr/1/10/501Y006/A/2024/2025/G46/A/611,통계표 501Y006·G46·종합·매출액영업이익률
+2024,G46,도매 및 상품중개업,전체 기업,debt_ratio,aggregate,106.0,%,true,ECOS Open API,,,https://ecos.bok.or.kr/api/StatisticSearch/sample/json/kr/1/10/501Y007/A/2024/2025/G46/A/707,통계표 501Y007·G46·종합·부채비율
+2025,G46,도매 및 상품중개업,전체 기업,operating_margin,aggregate,3.04,%,true,ECOS Open API,,,https://ecos.bok.or.kr/api/StatisticSearch/sample/json/kr/1/10/501Y006/A/2024/2025/G46/A/611,통계표 501Y006·G46·종합·매출액영업이익률
+2025,G46,도매 및 상품중개업,전체 기업,debt_ratio,aggregate,104.5,%,true,ECOS Open API,,,https://ecos.bok.or.kr/api/StatisticSearch/sample/json/kr/1/10/501Y007/A/2024/2025/G46/A/707,통계표 501Y007·G46·종합·부채비율
+2024,G46,도매 및 상품중개업,전체 기업,operating_margin,q1,-3.3,%,true,ECOS Open API,,,https://ecos.bok.or.kr/api/StatisticSearch/sample/json/kr/1/10/501Y086/A/2024/2025/G46/A/611/A1000,통계표 501Y086·G46·종합·매출액영업이익률·1분위
+2024,G46,도매 및 상품중개업,전체 기업,operating_margin,median,1.9,%,true,ECOS Open API,,,https://ecos.bok.or.kr/api/StatisticSearch/sample/json/kr/1/10/501Y086/A/2024/2025/G46/A/611/A2000,통계표 501Y086·G46·종합·매출액영업이익률·2분위
+2024,G46,도매 및 상품중개업,전체 기업,operating_margin,q3,5.8,%,true,ECOS Open API,,,https://ecos.bok.or.kr/api/StatisticSearch/sample/json/kr/1/10/501Y086/A/2024/2025/G46/A/611/A3000,통계표 501Y086·G46·종합·매출액영업이익률·3분위
+2024,G46,도매 및 상품중개업,전체 기업,debt_ratio,q1,31.9,%,true,ECOS Open API,,,https://ecos.bok.or.kr/api/StatisticSearch/sample/json/kr/1/10/501Y086/A/2024/2025/G46/A/707/A1000,통계표 501Y086·G46·종합·부채비율·1분위
+2024,G46,도매 및 상품중개업,전체 기업,debt_ratio,median,116.3,%,true,ECOS Open API,,,https://ecos.bok.or.kr/api/StatisticSearch/sample/json/kr/1/10/501Y086/A/2024/2025/G46/A/707/A2000,통계표 501Y086·G46·종합·부채비율·2분위
+2024,G46,도매 및 상품중개업,전체 기업,debt_ratio,q3,459.3,%,true,ECOS Open API,,,https://ecos.bok.or.kr/api/StatisticSearch/sample/json/kr/1/10/501Y086/A/2024/2025/G46/A/707/A3000,통계표 501Y086·G46·종합·부채비율·3분위
+2025,G46,도매 및 상품중개업,전체 기업,operating_margin,q1,-3.5,%,true,ECOS Open API,,,https://ecos.bok.or.kr/api/StatisticSearch/sample/json/kr/1/10/501Y086/A/2024/2025/G46/A/611/A1000,통계표 501Y086·G46·종합·매출액영업이익률·1분위
+2025,G46,도매 및 상품중개업,전체 기업,operating_margin,median,1.8,%,true,ECOS Open API,,,https://ecos.bok.or.kr/api/StatisticSearch/sample/json/kr/1/10/501Y086/A/2024/2025/G46/A/611/A2000,통계표 501Y086·G46·종합·매출액영업이익률·2분위
+2025,G46,도매 및 상품중개업,전체 기업,operating_margin,q3,5.8,%,true,ECOS Open API,,,https://ecos.bok.or.kr/api/StatisticSearch/sample/json/kr/1/10/501Y086/A/2024/2025/G46/A/611/A3000,통계표 501Y086·G46·종합·매출액영업이익률·3분위
+2025,G46,도매 및 상품중개업,전체 기업,debt_ratio,q1,29.8,%,true,ECOS Open API,,,https://ecos.bok.or.kr/api/StatisticSearch/sample/json/kr/1/10/501Y086/A/2024/2025/G46/A/707/A1000,통계표 501Y086·G46·종합·부채비율·1분위
+2025,G46,도매 및 상품중개업,전체 기업,debt_ratio,median,112.5,%,true,ECOS Open API,,,https://ecos.bok.or.kr/api/StatisticSearch/sample/json/kr/1/10/501Y086/A/2024/2025/G46/A/707/A2000,통계표 501Y086·G46·종합·부채비율·2분위
+2025,G46,도매 및 상품중개업,전체 기업,debt_ratio,q3,456.6,%,true,ECOS Open API,,,https://ecos.bok.or.kr/api/StatisticSearch/sample/json/kr/1/10/501Y086/A/2024/2025/G46/A/707/A3000,통계표 501Y086·G46·종합·부채비율·3분위
+2024,C10,식료품 제조업,전체 기업,operating_margin,aggregate,3.82,%,true,ECOS Open API,,,https://ecos.bok.or.kr/api/StatisticSearch/sample/json/kr/1/10/501Y006/A/2024/2025/C10/A/611,통계표 501Y006·C10·종합·매출액영업이익률
+2024,C10,식료품 제조업,전체 기업,debt_ratio,aggregate,101.73,%,true,ECOS Open API,,,https://ecos.bok.or.kr/api/StatisticSearch/sample/json/kr/1/10/501Y007/A/2024/2025/C10/A/707,통계표 501Y007·C10·종합·부채비율
+2025,C10,식료품 제조업,전체 기업,operating_margin,aggregate,3.95,%,true,ECOS Open API,,,https://ecos.bok.or.kr/api/StatisticSearch/sample/json/kr/1/10/501Y006/A/2024/2025/C10/A/611,통계표 501Y006·C10·종합·매출액영업이익률
+2025,C10,식료품 제조업,전체 기업,debt_ratio,aggregate,103.48,%,true,ECOS Open API,,,https://ecos.bok.or.kr/api/StatisticSearch/sample/json/kr/1/10/501Y007/A/2024/2025/C10/A/707,통계표 501Y007·C10·종합·부채비율
+2024,C10,식료품 제조업,전체 기업,operating_margin,q1,-3.0,%,true,ECOS Open API,,,https://ecos.bok.or.kr/api/StatisticSearch/sample/json/kr/1/10/501Y086/A/2024/2025/C10/A/611/A1000,통계표 501Y086·C10·종합·매출액영업이익률·1분위
+2024,C10,식료품 제조업,전체 기업,operating_margin,median,3.0,%,true,ECOS Open API,,,https://ecos.bok.or.kr/api/StatisticSearch/sample/json/kr/1/10/501Y086/A/2024/2025/C10/A/611/A2000,통계표 501Y086·C10·종합·매출액영업이익률·2분위
+2024,C10,식료품 제조업,전체 기업,operating_margin,q3,6.9,%,true,ECOS Open API,,,https://ecos.bok.or.kr/api/StatisticSearch/sample/json/kr/1/10/501Y086/A/2024/2025/C10/A/611/A3000,통계표 501Y086·C10·종합·매출액영업이익률·3분위
+2024,C10,식료품 제조업,전체 기업,debt_ratio,q1,77.2,%,true,ECOS Open API,,,https://ecos.bok.or.kr/api/StatisticSearch/sample/json/kr/1/10/501Y086/A/2024/2025/C10/A/707/A1000,통계표 501Y086·C10·종합·부채비율·1분위
+2024,C10,식료품 제조업,전체 기업,debt_ratio,median,192.6,%,true,ECOS Open API,,,https://ecos.bok.or.kr/api/StatisticSearch/sample/json/kr/1/10/501Y086/A/2024/2025/C10/A/707/A2000,통계표 501Y086·C10·종합·부채비율·2분위
+2024,C10,식료품 제조업,전체 기업,debt_ratio,q3,573.5,%,true,ECOS Open API,,,https://ecos.bok.or.kr/api/StatisticSearch/sample/json/kr/1/10/501Y086/A/2024/2025/C10/A/707/A3000,통계표 501Y086·C10·종합·부채비율·3분위
+2025,C10,식료품 제조업,전체 기업,operating_margin,q1,-2.4,%,true,ECOS Open API,,,https://ecos.bok.or.kr/api/StatisticSearch/sample/json/kr/1/10/501Y086/A/2024/2025/C10/A/611/A1000,통계표 501Y086·C10·종합·매출액영업이익률·1분위
+2025,C10,식료품 제조업,전체 기업,operating_margin,median,3.0,%,true,ECOS Open API,,,https://ecos.bok.or.kr/api/StatisticSearch/sample/json/kr/1/10/501Y086/A/2024/2025/C10/A/611/A2000,통계표 501Y086·C10·종합·매출액영업이익률·2분위
+2025,C10,식료품 제조업,전체 기업,operating_margin,q3,6.8,%,true,ECOS Open API,,,https://ecos.bok.or.kr/api/StatisticSearch/sample/json/kr/1/10/501Y086/A/2024/2025/C10/A/611/A3000,통계표 501Y086·C10·종합·매출액영업이익률·3분위
+2025,C10,식료품 제조업,전체 기업,debt_ratio,q1,75.3,%,true,ECOS Open API,,,https://ecos.bok.or.kr/api/StatisticSearch/sample/json/kr/1/10/501Y086/A/2024/2025/C10/A/707/A1000,통계표 501Y086·C10·종합·부채비율·1분위
+2025,C10,식료품 제조업,전체 기업,debt_ratio,median,187.7,%,true,ECOS Open API,,,https://ecos.bok.or.kr/api/StatisticSearch/sample/json/kr/1/10/501Y086/A/2024/2025/C10/A/707/A2000,통계표 501Y086·C10·종합·부채비율·2분위
+2025,C10,식료품 제조업,전체 기업,debt_ratio,q3,568.1,%,true,ECOS Open API,,,https://ecos.bok.or.kr/api/StatisticSearch/sample/json/kr/1/10/501Y086/A/2024/2025/C10/A/707/A3000,통계표 501Y086·C10·종합·부채비율·3분위
