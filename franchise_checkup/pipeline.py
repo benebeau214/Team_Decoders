@@ -11,8 +11,13 @@ import pandas as pd
 from franchise_checkup.data_loader import (
     CSV_NAMES,
     REQUIRED_COLUMNS,
+    DataLoadError,
+    UnsupportedBrandError,
+    get_brand_benchmark,
+    load_reference_tables,
     load_csv_table,
     select_avg_sales,
+    supported_brands,
 )
 from franchise_checkup.llm_tasks import write_report
 from llm_client import llm_call
@@ -201,11 +206,20 @@ def _one_row(
     return rows.iloc[0].to_dict()
 
 
-def common_brands(financial: pd.DataFrame, disclosure: pd.DataFrame) -> list[str]:
-    """본사 재무와 정보공개서에 모두 자료가 있는 브랜드명 목록을 반환한다."""
+def common_brands(
+    financial: pd.DataFrame,
+    disclosure: pd.DataFrame,
+    allowed_brands: list[str] | None = None,
+) -> list[str]:
+    """두 핵심 표에 있고 내부 기준자료도 지원하는 브랜드만 반환한다."""
     financial_brands = set(financial["brand"].dropna().astype(str).str.strip())
     disclosure_brands = set(disclosure["brand"].dropna().astype(str).str.strip())
-    return sorted(brand for brand in financial_brands & disclosure_brands if brand)
+    if allowed_brands is None:
+        allowed_brands = supported_brands(load_reference_tables())
+    allowed = set(allowed_brands)
+    return sorted(
+        brand for brand in financial_brands & disclosure_brands & allowed if brand
+    )
 
 
 def list_regions(region_table: pd.DataFrame) -> list[str]:
