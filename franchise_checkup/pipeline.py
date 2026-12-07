@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import math
 from collections.abc import Callable
 from pathlib import Path
 import re
@@ -37,12 +38,18 @@ try:
         judge_risk_signals,
         cross_check_documents,
     )
-    from franchise_checkup.payback import simulate_payback
+    from franchise_checkup.payback import (
+        calc_monthly_interest,
+        calc_total_investment,
+        simulate_payback,
+    )
     _ANALYSIS_IMPORT_ERROR: ImportError | None = None
 except ImportError as error:
     # Some working branches do not yet contain these modules. Keep the app
     # importable so it can show a useful message instead of crashing at import.
     simulate_payback = None
+    calc_total_investment = None
+    calc_monthly_interest = None
     calc_financial_ratios = None
     calc_termination_rate = None
     judge_risk_signals = None
@@ -438,6 +445,232 @@ def run_checkup(
         "avg_sales_info": avg_sales_info, "payback_df": payback_df, "report": report,
         "warnings": warnings,
     }
+
+
+# --- 투자 시뮬레이션 독립 실행 (15주차 Must 2) ---------------------------------
+
+SIMULATION_INPUT_LABELS = {
+    "deposit": "임차 보증금",
+    "key_money": "영업 권리금",
+    "loan_amount": "창업 대출금",
+    "loan_rate": "대출 금리",
+}
+_BRAND_DATA_KEYS = ("year", "disc_row", "region_rows")
+
+
+def _finite_number(value: Any) -> float | None:
+    """bool이 아닌 유한한 숫자면 float로, 그 외(None·NaN·무한대·문자 등)는 None."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _simulation_error(source: str, field: str, message: str) -> dict[str, str]:
+    return {"source": source, "field": field, "message": message}
+
+
+def _payback_status(payback_months: float, uncertain: bool) -> str:
+    """회수 기간을 회수 가능·장기 회수·회수 불가 코드로 바꾼다.
+
+    60개월 경계는 simulate_payback이 반올림 전 값으로 계산한 uncertain을 따른다.
+    반올림된 payback_months로 다시 비교하면 60.04개월이 60.0으로 보여
+    uncertain과 status가 어긋날 수 있기 때문이다.
+    """
+    if math.isnan(payback_months):
+        return "unrecoverable"
+    if uncertain:
+        return "long_term"
+    return "recoverable"
+
+
+def prepare_simulation_data(
+    tables: dict[str, pd.DataFrame],
+    brand: str,
+) -> dict[str, Any]:
+    """투자 시뮬레이션에 필요한 브랜드 자료를 꺼낸다.
+
+    run_checkup()과 같은 기준연도 로직(_common_year_summary)을 사용하므로
+    브랜드 진단과 시뮬레이션이 같은 연도 자료를 쓴다. LLM은 호출하지 않는다.
+
+    Args:
+        tables: load_tables 또는 load_tables_from_uploads의 반환값.
+        brand: 선택한 브랜드명.
+
+    Returns:
+        brand(공백 제거), year, disc_row(기준연도 정보공개서 1행),
+        region_rows(해당 브랜드·연도의 지역 매출 행), warnings를 담은 dict.
+
+    Raises:
+        PipelineError: 테이블·필수 컬럼 누락, 브랜드명 오류, 브랜드 자료 없음,
+            공통 기준연도 없음, 기준연도 정보공개서 행 누락·중복.
+    """
+    _check_tables(tables)
+    if not isinstance(brand, str) or not brand.strip():
+        raise PipelineError("브랜드를 선택해 주세요.")
+    brand = brand.strip()
+
+    financial = _brand_rows(tables["hq_financials.csv"], brand)
+    disclosure = _brand_rows(tables["franchise_disclosure.csv"], brand)
+    if financial.empty or disclosure.empty:
+        raise PipelineError("선택한 브랜드의 본사 재무 또는 정보공개서 자료가 없습니다.")
+
+    year = _common_year_summary(financial, disclosure)["selected"]
+    if year is None:
+        raise PipelineError("본사 재무와 정보공개서에서 일치하는 기준연도를 찾지 못했습니다.")
+
+    warnings: list[str] = []
+    disc_row = _one_row(tables["franchise_disclosure.csv"], brand, year, "정보공개서", warnings)
+    if disc_row is None:
+        raise PipelineError(
+            "기준연도 정보공개서 자료가 불완전해 투자 시뮬레이션을 진행하지 못했습니다.",
+            warnings,
+        )
+
+    return {
+        "brand": brand,
+        "year": year,
+        "disc_row": disc_row,
+        "region_rows": _regional_rows(tables["region_sales.csv"], brand, year),
+        "warnings": warnings,
+    }
+
+
+def run_investment_simulation(
+    brand_data: dict[str, Any],
+    user_input: dict[str, Any],
+) -> dict[str, Any]:
+    """투자 조건으로 보수·평균·낙관 3개 시나리오의 회수 기간을 계산한다.
+
+    브랜드 진단과 LLM을 다시 실행하지 않으므로, 투자 조건이 바뀔 때마다
+    이 함수만 다시 호출하면 된다. 입력·데이터 문제는 예외 대신 errors로 반환한다.
+
+    Args:
+        brand_data: prepare_simulation_data()의 반환값. year, disc_row,
+            region_rows가 필요하다.
+        user_input: region, deposit, key_money, loan_amount, loan_rate가 필요하다.
+            brand, user_type은 있어도 사용하지 않는다.
+
+    Returns:
+        ok(bool), payback_df(simulate_payback의 4개 열 + status 열, 실패 시 None),
+        avg_sales_info({value, basis} 또는 None), total_investment,
+        monthly_interest(계산 불가 시 None), errors(list of {source, field,
+        message}; source는 "input" 또는 "data")를 담은 dict.
+        status는 "recoverable" | "long_term" | "unrecoverable"이다.
+
+    Raises:
+        PipelineError: 분석 모듈 import 실패.
+        ValueError: brand_data·user_input이 dict가 아니거나, brand_data에
+            year·disc_row·region_rows가 없거나 형식이 잘못된 경우(호출 코드 오류).
+    """
+    if _ANALYSIS_IMPORT_ERROR is not None:
+        raise PipelineError(
+            "분석 모듈을 불러오지 못했습니다. 누락된 모듈 또는 의존성을 확인해 주세요: "
+            f"{_ANALYSIS_IMPORT_ERROR}"
+        )
+    if not isinstance(brand_data, dict):
+        raise ValueError("brand_data는 dict여야 합니다.")
+    missing = [key for key in _BRAND_DATA_KEYS if key not in brand_data]
+    if missing:
+        raise ValueError(f"brand_data에 필요한 키가 없습니다: {', '.join(missing)}")
+    disc_row = brand_data["disc_row"]
+    region_rows = brand_data["region_rows"]
+    if not isinstance(disc_row, dict) or not isinstance(region_rows, pd.DataFrame):
+        raise ValueError("brand_data의 disc_row는 dict, region_rows는 DataFrame이어야 합니다.")
+    if not isinstance(user_input, dict):
+        raise ValueError("user_input은 dict여야 합니다.")
+
+    errors: list[dict[str, str]] = []
+
+    # 1) 사용자 입력: 첫 오류에서 멈추지 않고 필드별로 모두 모은다.
+    region = user_input.get("region")
+    region = region.strip() if isinstance(region, str) else ""
+    if not region:
+        errors.append(_simulation_error("input", "region", "창업 예정 지역을 선택해 주세요."))
+
+    values: dict[str, float] = {}
+    for field, label in SIMULATION_INPUT_LABELS.items():
+        raw = user_input.get(field)
+        number = _finite_number(raw)
+        if raw is None:
+            message = f"{label} 값을 입력해 주세요."
+        elif number is None:
+            message = f"{label} 값은 숫자로 입력해 주세요."
+        elif number < 0:
+            message = f"{label} 값은 0 이상이어야 합니다."
+        elif field == "loan_rate" and number > 100:
+            message = "대출 금리는 0% 이상 100% 이하로 입력해 주세요."
+        else:
+            values[field] = number
+            continue
+        errors.append(_simulation_error("input", field, message))
+
+    # 2) 브랜드 자료: 결측을 0으로 바꾸지 않고 계산 불가로 알린다.
+    startup_cost = _finite_number(disc_row.get("startup_cost"))
+    if startup_cost is None or startup_cost < 0:
+        startup_cost = None
+        errors.append(_simulation_error(
+            "data", "startup_cost",
+            "이 브랜드는 창업비용 자료가 없거나 올바르지 않아 회수 기간을 계산할 수 없습니다.",
+        ))
+
+    avg_sales_info: dict[str, Any] | None = None
+    if region:
+        try:
+            avg_sales_info = select_avg_sales(disc_row, region_rows, region)
+        except ValueError:
+            errors.append(_simulation_error(
+                "data", "avg_annual_sales",
+                "이 브랜드는 평균매출 자료가 없거나 올바르지 않아 회수 기간을 계산할 수 없습니다.",
+            ))
+
+    # 3) 계산 가능한 값은 오류가 있어도 채운다.
+    total_investment = None
+    if startup_cost is not None and "deposit" in values and "key_money" in values:
+        total_investment = calc_total_investment(
+            startup_cost, values["deposit"], values["key_money"]
+        )
+    monthly_interest = None
+    if "loan_amount" in values and "loan_rate" in values:
+        monthly_interest = calc_monthly_interest(values["loan_amount"], values["loan_rate"])
+
+    result: dict[str, Any] = {
+        "ok": False,
+        "payback_df": None,
+        "avg_sales_info": avg_sales_info,
+        "total_investment": total_investment,
+        "monthly_interest": monthly_interest,
+        "errors": errors,
+    }
+    if errors:
+        return result
+
+    # 4) 시나리오 계산. 원본 disc_row는 바꾸지 않고 복사본을 넘긴다.
+    payback_disc = {
+        **disc_row,
+        "startup_cost": startup_cost,
+        "avg_annual_sales": avg_sales_info["value"],
+    }
+    try:
+        payback_df = simulate_payback(payback_disc, values, PAYBACK_SCENARIOS)
+    except ValueError:
+        logger.exception("Investment simulation failed")
+        errors.append(_simulation_error(
+            "data", "simulation",
+            "회수 기간 계산 중 자료 문제가 발견되었습니다. 입력값과 브랜드 자료를 확인해 주세요.",
+        ))
+        return result
+
+    payback_df["status"] = [
+        _payback_status(months, uncertain)
+        for months, uncertain in zip(payback_df["payback_months"], payback_df["uncertain"])
+    ]
+    result["ok"] = True
+    result["payback_df"] = payback_df
+    return result
 
 
 def main(argv: list[str] | None = None) -> int:
