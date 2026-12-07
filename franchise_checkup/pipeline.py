@@ -57,9 +57,8 @@ except ImportError as error:
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
-# These are the V1 reference values documented in design_doc_v1.md and its
-# acceptance cases. The existing judge/simulator functions require these as
-# arguments and expose no shared constants.
+# V1 판정값은 signals.py 담당자가 새 검토 필요도 규칙으로 교체하기 전까지
+# 기존 동작을 유지한다. 한국은행 기준자료는 별도 ``benchmark``로 전달한다.
 RISK_THRESHOLDS = {
     "debt_warn": 200,
     "debt_danger": 400,
@@ -322,6 +321,7 @@ def run_checkup(
     user_input: dict[str, Any],
     tables: dict[str, pd.DataFrame],
     call_llm: Callable[[str], str] | None = None,
+    reference_tables: dict[str, pd.DataFrame] | None = None,
 ) -> dict[str, Any]:
     """재무·계약 분석부터 보고서 작성까지 전체 워크플로우를 실행한다.
 
@@ -330,11 +330,14 @@ def run_checkup(
         tables: load_tables의 반환값.
         call_llm: 프롬프트(str)를 받아 JSON 문자열을 반환하는 함수.
             None이면 llm_client.llm_call을 사용한다.
+        reference_tables: 브랜드 업종 매핑과 한국은행 기준자료. None이면
+            저장소의 data 디렉터리에서 내부 기준자료를 불러온다.
 
     Returns:
         화면이 필요로 하는 모든 결과를 담은 dict. 키는 user_input, year,
         year_summary, fin_row, disc_row, ratios, termination_rate, signals,
-        freshness, review_flags, audit_text, clause_text, avg_sales_info,
+        benchmark, freshness, review_flags, audit_text, clause_text,
+        avg_sales_info,
         payback_df, report, warnings (자세한 구조는 docs/schema.md).
         회수 기간 계산이나 보고서 작성이 실패하면 payback_df, report는 None이고
         나머지 결과는 그대로 반환한다.
@@ -369,6 +372,14 @@ def run_checkup(
     if year is None:
         raise PipelineError("본사 재무와 정보공개서에서 일치하는 기준연도를 찾지 못했습니다.")
 
+    try:
+        references = reference_tables or load_reference_tables()
+        benchmark = get_brand_benchmark(brand, year, references)
+    except UnsupportedBrandError as error:
+        raise PipelineError(str(error)) from error
+    except (DataLoadError, ValueError) as error:
+        raise PipelineError(f"업종 기준자료를 연결하지 못했습니다: {error}") from error
+
     fin_row = _one_row(tables["hq_financials.csv"], brand, year, "본사 재무", warnings)
     disc_row = _one_row(tables["franchise_disclosure.csv"], brand, year, "정보공개서", warnings)
     if fin_row is None or disc_row is None:
@@ -377,6 +388,7 @@ def run_checkup(
     ratios = calc_financial_ratios(fin_row)
     termination_rate = calc_termination_rate(disc_row)
     signals = judge_risk_signals(ratios, termination_rate, RISK_THRESHOLDS)
+    warnings.extend(benchmark["warnings"])
 
     freshness = _freshness_warnings(
         year,
@@ -390,6 +402,10 @@ def run_checkup(
         {"issue": "기준연도 최신성 확인", "evidence": warning}
         for warning in freshness
     ]
+    review_flags.extend(
+        {"issue": "업종 기준자료 확인", "evidence": warning}
+        for warning in benchmark["warnings"]
+    )
     audit = _one_row(tables["audit_notes.csv"], brand, year, "감사보고서 주석", warnings)
     clauses = _one_row(tables["disclosure_clauses.csv"], brand, year, "계약 조항", warnings)
     if audit is None:
@@ -446,6 +462,7 @@ def run_checkup(
         "user_input": dict(user_input), "year": year, "year_summary": year_summary,
         "fin_row": fin_row, "disc_row": disc_row, "ratios": ratios,
         "termination_rate": termination_rate, "signals": signals,
+        "benchmark": benchmark,
         "freshness": freshness, "review_flags": review_flags,
         "audit_text": audit.get("note_text") if audit is not None else None,
         "clause_text": clauses.get("clause_text") if clauses is not None else None,
