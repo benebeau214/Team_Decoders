@@ -31,11 +31,36 @@ REQUIRED_COLUMNS = {
     "disclosure_clauses.csv": ["brand", "year", "clause_text"],
 }
 
+REFERENCE_CSV_NAMES = (
+    "brand_industry_map.csv",
+    "bok_benchmarks.csv",
+)
+
+REFERENCE_REQUIRED_COLUMNS = {
+    "brand_industry_map.csv": [
+        "brand", "corporate_name", "analysis_year", "industry_code",
+        "industry_name", "mapping_status", "benchmark_status",
+        "use_i56_benchmark", "revenue_model", "dominant_revenue_share",
+        "evidence_type", "evidence_url", "evidence_note",
+        "official_industry_code", "official_industry_name",
+        "official_data_period",
+    ],
+    "bok_benchmarks.csv": [
+        "reference_year", "industry_code", "industry_name", "company_size",
+        "metric", "statistic", "value", "unit", "available", "source_file",
+        "pdf_page", "printed_page", "source_url", "source_note",
+    ],
+}
+
 DEFAULT_DATA_DIR = Path(__file__).resolve().parents[1] / "data"
 
 
 class DataLoadError(Exception):
     """업로드 또는 기본 CSV를 읽거나 검증할 수 없을 때 발생하는 예외."""
+
+
+class UnsupportedBrandError(DataLoadError):
+    """내부 기준자료에서 서비스 지원 대상이 아닌 브랜드를 요청한 경우."""
 
 
 def load_default_tables(
@@ -80,6 +105,244 @@ def load_default_tables(
                 f"기본 데이터 {name}을(를) 불러올 수 없습니다: {error}"
             ) from error
     return tables
+
+
+def _normalize_boolean_column(
+    table: pd.DataFrame,
+    column: str,
+    filename: str,
+) -> None:
+    """CSV의 true/false 값을 실제 bool로 정규화한다."""
+    normalized = table[column].map(
+        lambda value: str(value).strip().casefold()
+        if not isinstance(value, bool)
+        else str(value).casefold()
+    )
+    invalid = ~normalized.isin({"true", "false"})
+    if invalid.any():
+        raise DataLoadError(
+            f"{filename}의 {column} 열에는 true 또는 false만 사용할 수 있습니다."
+        )
+    table[column] = normalized.eq("true")
+
+
+def _normalize_integer_column(
+    table: pd.DataFrame,
+    column: str,
+    filename: str,
+) -> None:
+    """연도 열을 결측 없는 정수로 정규화한다."""
+    numeric = pd.to_numeric(table[column], errors="coerce")
+    invalid = numeric.isna() | ((numeric % 1) != 0)
+    if invalid.any():
+        raise DataLoadError(f"{filename}의 {column} 열에 올바르지 않은 연도가 있습니다.")
+    table[column] = numeric.astype(int)
+
+
+def _normalize_reference_tables(
+    tables: dict[str, pd.DataFrame],
+) -> dict[str, pd.DataFrame]:
+    """내부 기준자료의 타입, 중복 키와 사용 가능한 값을 검증한다."""
+    mapping = tables["brand_industry_map.csv"].copy()
+    benchmarks = tables["bok_benchmarks.csv"].copy()
+
+    _normalize_integer_column(
+        mapping, "analysis_year", "brand_industry_map.csv"
+    )
+    _normalize_boolean_column(
+        mapping, "use_i56_benchmark", "brand_industry_map.csv"
+    )
+    _normalize_integer_column(
+        benchmarks, "reference_year", "bok_benchmarks.csv"
+    )
+    _normalize_boolean_column(
+        benchmarks, "available", "bok_benchmarks.csv"
+    )
+
+    for column in ("brand", "industry_code", "mapping_status", "benchmark_status"):
+        mapping[column] = mapping[column].fillna("").astype(str).str.strip()
+    for column in ("industry_code", "metric", "statistic", "company_size"):
+        benchmarks[column] = benchmarks[column].fillna("").astype(str).str.strip()
+
+    if (mapping["brand"] == "").any():
+        raise DataLoadError("brand_industry_map.csv의 brand 값은 비어 있을 수 없습니다.")
+    if mapping["brand"].duplicated().any():
+        duplicates = sorted(mapping.loc[mapping["brand"].duplicated(False), "brand"].unique())
+        raise DataLoadError(
+            "brand_industry_map.csv에 브랜드가 중복되어 있습니다: "
+            + ", ".join(duplicates)
+        )
+
+    benchmark_key = [
+        "reference_year", "industry_code", "company_size", "metric", "statistic"
+    ]
+    if benchmarks.duplicated(benchmark_key).any():
+        raise DataLoadError("bok_benchmarks.csv에 동일한 업종·연도·지표가 중복되어 있습니다.")
+
+    raw_values = benchmarks["value"]
+    numeric_values = pd.to_numeric(raw_values, errors="coerce")
+    invalid_numeric = raw_values.notna() & raw_values.astype(str).str.strip().ne("") & numeric_values.isna()
+    if invalid_numeric.any():
+        raise DataLoadError("bok_benchmarks.csv의 value 열에 숫자가 아닌 값이 있습니다.")
+    if (benchmarks["available"] & numeric_values.isna()).any():
+        raise DataLoadError(
+            "bok_benchmarks.csv에서 available=true인 행에는 value가 필요합니다."
+        )
+    benchmarks["value"] = numeric_values
+
+    return {
+        "brand_industry_map.csv": mapping,
+        "bok_benchmarks.csv": benchmarks,
+    }
+
+
+def load_reference_tables(
+    data_dir: str | Path | None = None,
+) -> dict[str, pd.DataFrame]:
+    """한국은행 기준자료와 브랜드 업종 매핑을 별도 내부 자료로 읽는다.
+
+    사용자 업로드 대상인 기본 CSV 5종과 섞지 않으며, 파일·스키마·타입 및
+    중복 키를 검증한 복사본을 반환한다.
+    """
+    try:
+        root = DEFAULT_DATA_DIR if data_dir is None else Path(data_dir).expanduser()
+    except TypeError as error:
+        raise DataLoadError("내부 기준자료 경로 형식을 확인할 수 없습니다.") from error
+
+    if not root.is_dir():
+        raise DataLoadError(f"내부 기준자료 디렉터리를 찾을 수 없습니다: {root}")
+
+    missing_files = [
+        name for name in REFERENCE_CSV_NAMES if not (root / name).is_file()
+    ]
+    if missing_files:
+        raise DataLoadError(
+            "내부 기준자료 필수 파일이 누락되었습니다: " + ", ".join(missing_files)
+        )
+
+    tables: dict[str, pd.DataFrame] = {}
+    for name in REFERENCE_CSV_NAMES:
+        try:
+            tables[name] = load_csv_table(
+                str(root / name), REFERENCE_REQUIRED_COLUMNS[name]
+            )
+        except (OSError, ValueError) as error:
+            raise DataLoadError(f"내부 기준자료 {name}을 불러올 수 없습니다: {error}") from error
+    return _normalize_reference_tables(tables)
+
+
+def supported_brands(reference_tables: dict[str, pd.DataFrame]) -> list[str]:
+    """확정·잠정 업종 매핑과 기준자료가 모두 있는 지원 브랜드를 반환한다."""
+    try:
+        mapping = reference_tables["brand_industry_map.csv"]
+    except (KeyError, TypeError) as error:
+        raise DataLoadError("브랜드 업종 매핑 자료가 없습니다.") from error
+    if not isinstance(mapping, pd.DataFrame):
+        raise DataLoadError("브랜드 업종 매핑 자료 형식이 올바르지 않습니다.")
+
+    mask = (
+        mapping["mapping_status"].isin({"confirmed", "provisional"})
+        & mapping["benchmark_status"].eq("available")
+        & mapping["industry_code"].ne("UNMAPPED")
+    )
+    return sorted(mapping.loc[mask, "brand"].astype(str).str.strip().tolist())
+
+
+def get_brand_benchmark(
+    brand: str,
+    reference_year: int,
+    reference_tables: dict[str, pd.DataFrame],
+) -> dict[str, Any]:
+    """브랜드를 같은 연도의 한국은행 업종 종합값과 연결한다.
+
+    기준연도가 매핑의 분석연도와 다르거나 필수 종합값이 없으면 값을 임의로
+    대체하지 않고 ``available=False``와 경고를 반환한다.
+    """
+    if not isinstance(brand, str) or not brand.strip():
+        raise ValueError("brand must be a non-empty string")
+    if isinstance(reference_year, bool) or not isinstance(reference_year, int):
+        raise ValueError("reference_year must be an integer")
+
+    mapping = reference_tables.get("brand_industry_map.csv")
+    benchmarks = reference_tables.get("bok_benchmarks.csv")
+    if not isinstance(mapping, pd.DataFrame) or not isinstance(benchmarks, pd.DataFrame):
+        raise DataLoadError("브랜드 매핑 또는 한국은행 기준자료가 없습니다.")
+
+    brand_name = brand.strip()
+    rows = mapping.loc[mapping["brand"] == brand_name]
+    if rows.empty:
+        raise UnsupportedBrandError(f"지원하지 않는 브랜드입니다: {brand_name}")
+    if len(rows) != 1:
+        raise DataLoadError(f"브랜드 업종 매핑이 중복되어 있습니다: {brand_name}")
+    row = rows.iloc[0]
+
+    if (
+        row["mapping_status"] not in {"confirmed", "provisional"}
+        or row["benchmark_status"] != "available"
+        or row["industry_code"] == "UNMAPPED"
+    ):
+        raise UnsupportedBrandError(
+            f"{brand_name}은 비교 업종을 확정하기 어려워 현재 분석 지원 대상이 아닙니다."
+        )
+
+    warnings: list[str] = []
+    if row["mapping_status"] == "provisional":
+        warnings.append(f"{brand_name}의 비교 업종 매핑은 잠정값입니다.")
+
+    mapping_year = int(row["analysis_year"])
+    metrics = {"debt_ratio": None, "operating_margin": None}
+    medians = {"debt_ratio": None, "operating_margin": None}
+    sources: list[dict[str, Any]] = []
+    if mapping_year != reference_year:
+        warnings.append(
+            f"{brand_name}의 업종 매핑 기준연도({mapping_year})와 분석 기준연도"
+            f"({reference_year})가 일치하지 않습니다."
+        )
+    else:
+        selected = benchmarks.loc[
+            (benchmarks["reference_year"] == reference_year)
+            & (benchmarks["industry_code"] == row["industry_code"])
+            & (benchmarks["company_size"] == "전체 기업")
+        ]
+        for metric in metrics:
+            aggregate = selected.loc[
+                (selected["metric"] == metric)
+                & (selected["statistic"] == "aggregate")
+            ]
+            if len(aggregate) == 1 and bool(aggregate.iloc[0]["available"]):
+                metrics[metric] = float(aggregate.iloc[0]["value"])
+                source = aggregate.iloc[0]
+                sources.append({
+                    "metric": metric,
+                    "source_file": source["source_file"],
+                    "source_url": source["source_url"],
+                    "source_note": source["source_note"],
+                })
+            else:
+                warnings.append(
+                    f"{reference_year}년 {row['industry_code']} 업종의 {metric} 종합값을 "
+                    "확인할 수 없습니다."
+                )
+
+            median = selected.loc[
+                (selected["metric"] == metric)
+                & (selected["statistic"] == "median")
+            ]
+            if len(median) == 1 and bool(median.iloc[0]["available"]):
+                medians[metric] = float(median.iloc[0]["value"])
+
+    return {
+        "brand": brand_name,
+        "reference_year": reference_year,
+        "industry_code": row["industry_code"],
+        "industry_name": row["industry_name"],
+        "mapping_status": row["mapping_status"],
+        "available": all(value is not None for value in metrics.values()),
+        "metrics": metrics,
+        "medians": medians,
+        "sources": sources,
+        "warnings": warnings,
+    }
 
 
 def load_tables_from_uploads(
