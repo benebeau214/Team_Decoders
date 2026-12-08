@@ -275,3 +275,48 @@ def test_simulation_available_without_diagnosis_for_partial_integration(state, c
     assert state["simulation_result"] is not None
     u.request_report(state, report)
     assert calls["report"] == 0
+
+
+def structured_report_data():
+    return {"summary": {"headline": "개인 해설", "common_risks": ["공통 검토 사항"]},
+            "review_items": [{"category": "재무", "factor": "대출 상환 부담", "impact": "운영자금 확인",
+                              "evidence": "월 이자 비용을 확인하세요.", "questions": ["상환 일정은? "]}],
+            "disclaimer": "법률·투자 자문이 아닙니다."}
+
+
+def test_current_report_schema_keeps_headline_risks_and_whole_evidence():
+    data = structured_report_data()
+    assert u.valid_report(data)
+    assert u.report_summary_parts(data) == ("개인 해설", ["공통 검토 사항"])
+    assert u.report_evidence_lines(data["review_items"][0]) == ["월 이자 비용을 확인하세요."]
+    data["summary"]["common_risks"] = []
+    assert u.valid_report(data)
+    assert u.report_summary_parts(report_data()) == ("해설", [])
+    assert u.report_evidence_lines(report_data()["review_items"][0]) == ["근거"]
+
+
+@pytest.mark.parametrize("field,value", [("summary", {"headline":"설명", "common_risks":"문자열"}),
+    ("summary", {"headline":"", "common_risks":[]}), ("evidence", ["근거"]),
+    ("evidence", ""), ("category", "운영"), ("questions", [])])
+def test_current_report_schema_rejects_invalid_or_mixed_types(field, value):
+    report = structured_report_data()
+    if field == "summary":
+        report[field] = value
+    else:
+        report["review_items"][0][field] = value
+    assert not u.valid_report(report)
+
+
+def test_current_report_schema_is_reused_and_fallback_can_retry(state, calls):
+    _, simulate, _ = prepare(state, calls)
+    u.ensure_simulation(state, conditions(), simulate)
+    attempts = []
+    def generate(*args):
+        attempts.append(1)
+        return {"status": "fallback" if len(attempts) == 1 else "success", "report": structured_report_data()}
+    u.request_report(state, generate)
+    assert state["report_status"] == "fallback" and state["report_result"] == structured_report_data()
+    u.request_report(state, generate)
+    assert state["report_status"] == "success"
+    u.request_report(state, generate)
+    assert len(attempts) == 2 and calls["simulation"] == 1

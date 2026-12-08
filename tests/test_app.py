@@ -61,3 +61,37 @@ def test_two_invalid_fields_and_no_stale_report(monkeypatch):
     assert at.session_state["brand_diagnosis"] is not None
     assert any("보증금" in e.value for e in at.error)
     assert any("금리" in e.value for e in at.error)
+
+
+def test_not_applicable_is_not_missing_data():
+    signal = {"item": "부채비율", "value": None, "level": "해당 없음", "reason": "자본총계가 0 이하입니다."}
+    assert app.benchmark_view(signal, 2024)[1] == "해당 없음"
+    assert "판정용 비교 기준 확인 필요" not in app.signal_html(signal, 2024)
+
+
+def test_structured_report_rendering(monkeypatch):
+    monkeypatch.setenv("UI_PREVIEW", "true")
+    def report(self, *args):
+        return {"status": "mock", "report": {"summary": {"headline": "개인별 요약", "common_risks": ["공통 확인 사항"]},
+                "review_items": [{"category": "재무", "factor": "대출 상환 부담", "impact": "상환 일정을 확인하세요.",
+                                  "evidence": "문자열 근거 전체", "questions": ["상환 기간은?"]}],
+                "disclaimer": "법률·투자 자문이 아닙니다."}}
+    monkeypatch.setattr(Backend, "report", report)
+    at = AppTest.from_file(str(Path(app.__file__)), default_timeout=30).run()
+    digest = hashlib.sha256("데모 카페".encode()).hexdigest()
+    at.button(key="ui_brand_" + digest[:20]).click().run()
+    at.button(key="ui_next_simulation").click().run()
+    at.button(key="ui_generate_report").click().run()
+    assert not at.exception
+    assert at.session_state["report_status"] == "mock"
+    rendered = "\n".join(x.value for x in at.markdown)
+    assert "개인별 요약" in rendered and "공통 확인 사항" in rendered
+    assert "<li>문자열 근거 전체</li>" in rendered
+
+
+def test_source_year_and_financial_comparison_precision():
+    table = app.default_source_table(2024, {"audit_text": "2024년 감사 주석", "clause_text": None})
+    assert table.iloc[3, 2] == "2024년"
+    assert table.iloc[4, 2] == "개별 자료 확인 필요"
+    assert app.format_signal_value("영업이익률", 3.04) == "3.04%"
+    assert app.format_percent(5.2) == "5.2%"

@@ -1,4 +1,4 @@
-"""Boundary to the team's planned functions; explicit isolated UI preview fixtures.
+"""Boundary to the team's analysis functions; explicit isolated UI preview fixtures.
 
 No real financial judgment or production fallback is implemented here.
 """
@@ -47,7 +47,13 @@ class Backend:
         if self.preview:
             return tables["hq_financials.csv"]["brand"].tolist()
         from franchise_checkup.data_loader import supported_brands
-        return supported_brands(self.benchmarks)
+        from franchise_checkup.pipeline import common_brands
+        # Intersect the two core datasets with the backend support policy.
+        # No brand names or year exclusions are hard-coded in the UI.
+        return common_brands(
+            tables["hq_financials.csv"], tables["franchise_disclosure.csv"],
+            allowed_brands=supported_brands(self.benchmarks),
+        )
 
     def regions(self, tables: dict) -> list[str]:
         if self.preview:
@@ -82,7 +88,30 @@ class Backend:
         benchmark = result.get("benchmark")
         if not isinstance(benchmark, dict):
             benchmark = get_brand_benchmark(brand, int(result["year"]), self.benchmarks)
-        return attach_benchmarks(result, benchmark)
+        view = attach_benchmarks(result, benchmark)
+        # The mapping file identifies a legal entity; it does not establish
+        # the financial statement's consolidation scope.
+        mapping = self.benchmarks.get("brand_industry_map.csv") if isinstance(self.benchmarks, dict) else None
+        if isinstance(mapping, pd.DataFrame) and {"brand", "corporate_name"}.issubset(mapping.columns):
+            rows = mapping.loc[mapping["brand"].astype(str).str.strip() == brand]
+            if len(rows) == 1:
+                name = rows.iloc[0]["corporate_name"]
+                if isinstance(name, str) and name.strip():
+                    view["mapping_corporate_name"] = name.strip()
+                mapping_year = rows.iloc[0].get("analysis_year")
+                try:
+                    if mapping_year is not None and math.isfinite(float(mapping_year)) and float(mapping_year).is_integer():
+                        view["mapping_basis_year"] = int(mapping_year)
+                except (TypeError, ValueError, OverflowError):
+                    pass
+                # Only presentation metadata; the analysis year stays unchanged.
+                if "mapping_basis_year" in view:
+                    view["signals"] = [
+                        {**signal, "benchmark": {**signal["benchmark"], "mapping_basis_year": view["mapping_basis_year"]}}
+                        if isinstance(signal.get("benchmark"), dict) else signal
+                        for signal in view["signals"]
+                    ]
+        return view
 
     def prepare_simulation(self, tables: dict, brand: str) -> dict:
         if self.preview:
@@ -111,20 +140,18 @@ class Backend:
         if self.preview:
             return _preview_report(diagnosis, simulation, user_input)
         from franchise_checkup import llm_tasks
-        from llm_client import llm_call, USE_MOCK
+        from llm_client import llm_call
         fn = getattr(llm_tasks, "write_personalized_report", None)
         if not callable(fn):
             raise PendingIntegration("write_personalized_report 미연결")
-        result = fn(diagnosis.get("_backend_result", diagnosis),
-                    simulation.get("_backend_result", simulation), user_input, llm_call)
-        # No guessing success from report text. Status is a proposed Python contract.
-        if isinstance(result, dict) and result.get("status") == "success" and USE_MOCK:
-            result = {**result, "status": "mock"}
-        return result
+        # The report module now supplies success/fallback/mock itself.
+        # Pass original backend results, not presentation-only additions.
+        return fn(diagnosis.get("_backend_result", diagnosis),
+                  simulation.get("_backend_result", simulation), user_input, llm_call)
 
 
 def attach_benchmarks(diagnosis: dict, benchmark: dict) -> dict:
-    """Adapt the verified reference contract, not the pending grading contract."""
+    """Adapt reference metadata without changing the backend's judgment."""
     keys = {"부채비율": "debt_ratio", "영업이익률": "operating_margin"}
     sources = {row.get("metric"): row for row in benchmark.get("sources", [])}
     signals = []

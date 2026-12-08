@@ -144,24 +144,57 @@ def ensure_simulation(state: MutableMapping, user_input: dict, calculate: Callab
 
 
 def valid_report(report: Any) -> bool:
+    """Accept the documented V17 schema or the current report branch schema.
+
+    The two forms are validated separately, not by accepting arbitrary mixed
+    field types. The raw report is retained until the team settles the schema.
+    """
     if not isinstance(report, dict) or set(report) != {"summary", "review_items", "disclaimer"}:
         return False
-    def nonempty(x):
-        return isinstance(x, str) and bool(x.strip())
-    if not nonempty(report["summary"]) or not nonempty(report["disclaimer"]):
-        return False
-    if not isinstance(report["review_items"], list):
+
+    def nonempty(value):
+        return isinstance(value, str) and bool(value.strip())
+
+    def text_list(value, *, allow_empty=False):
+        return (isinstance(value, list) and (allow_empty or bool(value))
+                and all(nonempty(item) for item in value))
+
+    summary = report["summary"]
+    structured = isinstance(summary, dict)
+    if structured:
+        if (set(summary) != {"headline", "common_risks"}
+                or not nonempty(summary["headline"])
+                or not text_list(summary["common_risks"], allow_empty=True)):
+            return False
+        categories = ("재무", "계약", "문서")
+    else:
+        if not nonempty(summary):
+            return False
+        categories = ("재무", "투자", "계약", "문서")
+    if not nonempty(report["disclaimer"]) or not isinstance(report["review_items"], list):
         return False
     for item in report["review_items"]:
         if not isinstance(item, dict) or set(item) != {"category", "factor", "impact", "evidence", "questions"}:
             return False
-        if item["category"] not in ("재무", "투자", "계약", "문서"):
+        if item["category"] not in categories or not all(nonempty(item[k]) for k in ("factor", "impact")):
             return False
-        if not all(nonempty(item[k]) for k in ("factor", "impact")):
-            return False
-        if any(not isinstance(item[k], list) or not item[k] or not all(nonempty(v) for v in item[k]) for k in ("evidence", "questions")):
+        evidence_ok = nonempty(item["evidence"]) if structured else text_list(item["evidence"])
+        if not evidence_ok or not text_list(item["questions"]):
             return False
     return True
+
+
+def report_summary_parts(report: dict) -> tuple[str, list[str]]:
+    """Read both validated report shapes without altering their meaning."""
+    summary = report["summary"]
+    if isinstance(summary, dict):
+        return summary["headline"], summary["common_risks"]
+    return summary, []
+
+
+def report_evidence_lines(item: dict) -> list[str]:
+    evidence = item["evidence"]
+    return [evidence] if isinstance(evidence, str) else evidence
 
 
 def request_report(state: MutableMapping, generate: Callable) -> None:

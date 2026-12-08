@@ -25,7 +25,7 @@ from franchise_checkup.ui_backend import Backend
 logger = logging.getLogger(__name__)
 DISCLAIMER = "이 서비스는 공개 자료와 가정에 기반한 참고 정보를 제공하며, 기업의 건전성·부실 가능성 또는 투자 적합성을 보증하지 않습니다."
 STATUS_LABELS = {"recoverable": f"{UNCERTAIN_MONTHS}개월 이내", "long_term": f"회수 불확실 ({UNCERTAIN_MONTHS}개월 초과)", "unrecoverable": "회수 불가 (월 순이익 0 이하)"}
-LEVELS = {"낮음": ("low", "낮음"), "보통": ("medium", "보통"), "높음": ("high", "높음"), "자료 확인 필요": ("unknown", "자료 확인 필요"), "판정 불가": ("unknown", "자료 확인 필요"), "확인 필요": ("unknown", "자료 확인 필요")}
+LEVELS = {"낮음": ("low", "낮음"), "보통": ("medium", "보통"), "높음": ("high", "높음"), "자료 확인 필요": ("unknown", "자료 확인 필요"), "판정 불가": ("unknown", "자료 확인 필요"), "확인 필요": ("unknown", "자료 확인 필요"), "해당 없음": ("unknown", "해당 없음")}
 METRICS = ("부채비율", "영업이익률", "자본잠식", "계약 해지율")
 
 
@@ -41,9 +41,9 @@ def finite(value) -> float | None:
         return None
 
 
-def format_percent(value: SupportsFloat | str | None) -> str:
+def format_percent(value: SupportsFloat | str | None, decimals: int = 1) -> str:
     number = finite(value)
-    return "확인 필요" if number is None else f"{number:,.1f}%"
+    return "확인 필요" if number is None else f"{number:,.{decimals}f}%"
 
 
 def format_money(value) -> str:
@@ -59,7 +59,8 @@ def format_money(value) -> str:
 def format_signal_value(item, value) -> str:
     if item == "자본잠식":
         return {"정상": "잠식 없음", "미발생": "잠식 없음", "잠식 없음": "잠식 없음", "부분잠식": "부분자본잠식", "완전잠식": "완전자본잠식", "부분자본잠식": "부분자본잠식", "완전자본잠식": "완전자본잠식"}.get(str(value), "확인 필요")
-    return format_percent(value)
+    # Match the precision of the backend's financial comparison reasons.
+    return format_percent(value, 2)
 
 
 def describe_payback(months, uncertain=None, profit=None) -> str:
@@ -210,8 +211,6 @@ def show_explore(backend: Backend, tables: dict, available: dict) -> None:
         with st.container(key="home_catalog"):
             label = f"검색 결과 {len(filtered)}개" if query.strip() else f"전체 브랜드 {len(brands)}개"
             mode = "UI PREVIEW · 가상 브랜드 데이터" if backend.preview else "저장소 수록 브랜드"
-            if not backend.preview and brands and all(str(b) in {f"브랜드 {c}" for c in "ABCDEFGHI"} for b in brands):
-                mode = "공개용 데이터 · 브랜드명 비식별 표기"
             st.markdown(
                 f'<div class="fc-home-list-heading"><strong>{escape(label)}</strong>'
                 f'<span>{escape(mode)}</span></div>', unsafe_allow_html=True,
@@ -274,7 +273,7 @@ def show_result_navigation(diagnosis: dict | None, available: dict) -> None:
             left, right = st.columns([5, 1], vertical_alignment="center")
             with left:
                 raw_year = (diagnosis or {}).get("year") or (ss.get("simulation_brand_data") or {}).get("year")
-                year = f"{raw_year}년 기준" if raw_year else "기준연도 확인 필요"
+                year = f"공통 분석 기준연도 {raw_year}년" if raw_year else "기준연도 확인 필요"
                 category = (diagnosis or {}).get("category", "")
                 meta = " · ".join(str(x) for x in (category, year) if x)
                 st.markdown(f'<div class="fc-compact-brand"><div class="fc-brand-name" role="heading" aria-level="1">{escape(ss["selected_brand"])}</div><div class="fc-brand-meta">{escape(meta)}</div></div>', unsafe_allow_html=True)
@@ -314,7 +313,7 @@ def signal_html(signal: dict, year) -> str:
     item = str(signal.get("item", "지표"))
     tone, level, bench = benchmark_view(signal, year)
     raw = signal.get("value")
-    value = format_signal_value(item, raw)
+    value = "해당 없음" if signal.get("level") == "해당 없음" and raw is None else format_signal_value(item, raw)
     number = finite(raw)
     definitions = {
         "부채비율": ("자기자본에 비해 얼마나 많은 부채를 보유하는지 나타냅니다.", "부채에는 대출금뿐 아니라 매입채무 등도 포함됩니다. 실제 상환 능력은 현금 보유액, 부채 만기, 영업활동으로 확보하는 현금 등을 함께 보아야 합니다.", "부채 증가 원인과 최근 변화, 본사의 현금 확보 상황을 확인하세요."),
@@ -329,8 +328,8 @@ def signal_html(signal: dict, year) -> str:
     if str(bench.get("reference_year")) == str(year) and bench.get("mapping_status") in ("confirmed", "provisional"):
         for label, val in [("업종 종합값", bench.get("aggregate", bench.get("value") if bench.get("statistic") == "aggregate" else None)), ("업종 중위수", bench.get("median", bench.get("value") if bench.get("statistic") == "median" else None))]:
             if finite(val) is not None:
-                comp += f'<p class="fc-fact">{label} <b>{escape(format_percent(val))}</b></p>'
-    if item != "자본잠식" and not benchmark_available(bench, year):
+                comp += f'<p class="fc-fact">{label} <b>{escape(format_percent(val, 2))}</b></p>'
+    if item != "자본잠식" and signal.get("level") != "해당 없음" and not benchmark_available(bench, year):
         comp += '<p class="fc-fact">판정용 비교 기준 확인 필요</p>'
     return f'<article class="fc-report-metric"><div><h3>{escape(item)}</h3><div class="fc-value">{escape(value)}</div><p>검토 필요도 <span class="fc-level {tone}">{escape(level)}</span></p>{comp}</div><div class="fc-report-copy"><h4>{escape(meaning)}</h4><p>{escape(explanation)}</p><p><b>판정 근거:</b> {escape(signal.get("reason") or "자료 확인 필요")}</p><div class="fc-review-tip"><b>가맹점주라면 무엇을 확인해야 할까요?</b><p>{escape(tip)}</p></div></div></article>'
 
@@ -345,10 +344,11 @@ def mapping_label(value):
 
 def benchmark_details(signals, year):
     fields = [("industry_name", "적용 업종"), ("industry_code", "업종 코드"),
-              ("mapping_status", "매핑 상태"), ("reference_year", "기준연도"),
-              ("source_name", "자료명"), ("source_file", "원자료 파일"),
-              ("pdf_page", "PDF 페이지"), ("source_url", "원자료 주소"),
-              ("note", "유의사항"), ("source_note", "출처 비고")]
+              ("mapping_status", "매핑 상태"), ("reference_year", "적용 업종 기준연도"),
+              ("mapping_basis_year", "업종 매핑 기준연도"),
+              ("source_name", "자료명"), ("source_file", "종합값 원자료"),
+              ("pdf_page", "PDF 페이지"), ("source_url", "종합값 원자료 주소"),
+              ("note", "유의사항"), ("source_note", "종합값 출처 비고")]
     benches = [benchmark_view(signals.get(item, {"item": item}), year)[2] for item in ("부채비율", "영업이익률")]
     common, different = [], []
     for field, label in fields:
@@ -394,6 +394,8 @@ def show_benchmark_sources(signals: dict, year) -> None:
             render_report_table(pd.DataFrame(different, columns=["항목", "부채비율", "영업이익률"]))
         if not common and not different:
             st.caption("제공된 비교 기준 출처가 없습니다.")
+        if any(finite(bench.get("median")) is not None for bench in benches):
+            st.caption("중위수는 참고값이며, 위 원자료 정보는 종합값에 대한 출처입니다. 중위수의 별도 출처 정보는 기준자료에서 확인해야 합니다.")
 
 
 def report_toc(title, items):
@@ -411,13 +413,20 @@ def questions(items, title="본사에 확인해 보세요"):
     st.markdown(f'<div class="fc-question-box"><h3>{escape(title)}</h3>' + '<ul>' + ''.join(f'<li>{escape(q)}</li>' for q in items) + '</ul>' + '</div>', unsafe_allow_html=True)
 
 
-def default_source_table(year):
+def default_source_table(year, diagnosis=None):
     selected_year = f"{year}년" if year is not None else "확인 필요"
+    diagnosis = diagnosis or {}
+    # run_brand_diagnosis returns document text only from the selected year.
+    # Presence indicates a source, not successful LLM extraction.
+    def document_year(key):
+        value = diagnosis.get(key)
+        return selected_year if isinstance(value, str) and value.strip() else "개별 자료 확인 필요"
     return pd.DataFrame([
         ["본사 재무 상태", "재무제표", selected_year],
         ["업종 비교 기준", "한국은행 기업경영분석", "아래 상세 출처 참조"],
         ["계약 현황", "정보공개서", selected_year],
-        ["문서 검토", "감사보고서 주석·정보공개서", "개별 자료 확인 필요"],
+        ["문서 검토", "감사보고서 주석", document_year("audit_text")],
+        ["문서 검토", "정보공개서 계약 조항", document_year("clause_text")],
     ], columns=["분석 항목", "자료 유형", "기준연도"])
 
 
@@ -428,9 +437,25 @@ def show_diagnosis(diagnosis: dict, available: dict) -> None:
     tone, label = LEVELS.get(str(level), ("unknown", "자료 확인 필요"))
     reasons = [f'{x.get("item")} · {x.get("reason") or "근거 확인 필요"}' for x in signals.values() if x.get("item") in ("부채비율", "영업이익률", "자본잠식") and x.get("level") in ("보통", "높음")]
     st.markdown(f'<div id="diagnosis-summary" class="fc-report-summary fc-summary-grid"><div><h3>종합 검토 필요도</h3><span class="fc-level {tone}">{escape(label)}</span></div><div><h3>핵심 확인 사항</h3>' + ''.join(f'<p>{escape(r)}</p>' for r in (reasons or [diagnosis.get("overall_reason") or "종합 판정의 세부 근거를 확인해 주세요."])) + '</div></div>', unsafe_allow_html=True)
-    st.caption("검토 필요도는 프로젝트 내부 참고 기준이며 공식 신용등급이 아닙니다.")
-    for warning in dict.fromkeys([*diagnosis.get("warnings", []), *diagnosis.get("freshness", [])]):
+    priority = diagnosis.get("review_priority") or {}
+    st.caption(priority.get("notice") or "검토 필요도는 프로젝트 내부 참고 기준이며 공식 신용등급이 아닙니다.")
+    if priority.get("data_check_needed") is True:
+        st.warning("일부 재무 지표 또는 업종 비교 자료는 추가 확인이 필요합니다. 확인된 검토 필요도와 별개로 자료를 확인해 주세요.")
+    warnings = list(dict.fromkeys([*diagnosis.get("warnings", []), *diagnosis.get("freshness", [])]))
+    for warning in warnings:
         st.warning(str(warning))
+    # Route the new pipeline's duplicated metadata flags to their existing
+    # report sections. Keep every original flag in the backend result for LLM.
+    contract_flags, document_flags = [], []
+    for flag in diagnosis.get("review_flags", []):
+        issue, evidence = flag.get("issue"), flag.get("evidence")
+        simple = not any(flag.get(k) for k in ("quote", "questions", "explanation"))
+        if simple and issue in ("업종 기준자료 확인", "기준연도 최신성 확인") and evidence in warnings:
+            continue  # already displayed verbatim above
+        if simple and issue == "계약 종료율 확인":
+            contract_flags.append(flag)
+        else:
+            document_flags.append(flag)
     report_toc("보고서 목차", [("diagnosis-summary", "—", "핵심 진단 요약"), ("financials", "01", "본사의 재무 상태"), ("contracts", "02", "가맹점 계약 현황"), ("findings", "03", "가맹점주가 확인해야 할 사항"), ("sources", "04", "자료 출처와 분석 범위")])
     with st.container(key="diagnosis_financial"):
         diagnosis_heading("01", "본사의 재무 상태", "지표의 의미, 실제 수치, 비교 기준과 확인 사항을 살펴봅니다.", target="financials")
@@ -440,7 +465,7 @@ def show_diagnosis(diagnosis: dict, available: dict) -> None:
             st.markdown('<h4 class="fc-detail-heading">비교 업종 선정</h4>', unsafe_allow_html=True)
             plain("가맹본부의 실제 사업과 수익구조를 바탕으로 비교 업종을 선정합니다. 프로젝트 자체 매핑이며 한국은행의 공식 개별 법인 분류가 아닙니다.")
             benches, common, different = benchmark_details(signals, year)
-            mapping_fields = {"적용 업종", "업종 코드", "매핑 상태", "기준연도"}
+            mapping_fields = {"적용 업종", "업종 코드", "매핑 상태", "적용 업종 기준연도", "업종 매핑 기준연도"}
             detail_rows([(k,v) for k,v in common if k in mapping_fields])
             mapping_diff = [row for row in different if row[0] in mapping_fields]
             if mapping_diff:
@@ -449,20 +474,22 @@ def show_diagnosis(diagnosis: dict, available: dict) -> None:
             detail_rows([("종합값", "업종의 재무제표 합산값으로 계산한 비율입니다. 검토 필요도 판정에 사용합니다."), ("중위수", "개별 기업의 재무비율을 순서대로 나열했을 때 가운데에 해당하는 값입니다. 비교용 참고값입니다.")])
             st.markdown('<h4 class="fc-detail-heading">검토 필요도 판정 기준</h4>', unsafe_allow_html=True)
             render_report_table(pd.DataFrame([['부채비율','종합값 이하','종합값 초과','—'],['자본잠식','잠식 없음','—','부분·완전잠식'],['영업이익률','비적자 및 종합값 이상','비적자 및 종합값 미만','영업손실']], columns=['지표','낮음','보통','높음']))
-            plain("종합 검토 필요도는 개별 재무 지표 중 가장 높은 수준을 따릅니다. 일부 자료가 없더라도 이미 확인된 높은 검토 필요도를 낮추지 않습니다. 계약 해지·종료 비율은 판정에서 제외합니다.")
+            plain("종합 검토 필요도는 개별 재무 지표의 판정을 종합합니다. 일부 자료가 없더라도 확인된 높음·보통 판정을 유지하며, 자료가 부족하면 낮음으로 추정하지 않습니다. 계약 해지·종료 비율은 판정에서 제외합니다.")
             st.markdown('<p class="fc-source-hint">상세 자료명과 출처는 <a href="#sources">04. 자료 출처와 분석 범위</a>에서 확인하세요.</p>', unsafe_allow_html=True)
     with st.container(key="diagnosis_contract"):
         diagnosis_heading("02", "가맹점 계약 현황", "계약 해지 및 종료 현황을 사실값으로 확인합니다.", target="contracts")
         term = signals.get("계약 해지·종료 비율") or signals.get("계약 해지율") or {}
         disc = diagnosis.get("disc_row") or {}
-        values = [("해지·종료 비율", format_percent(term.get("value", diagnosis.get("termination_rate"))))]
+        values = [("해지·종료 비율", format_percent(term.get("value", diagnosis.get("termination_rate")), 2))]
         for key, title, unit in (("stores_begin","연초 가맹점","개"),("contract_terminated","계약 해지","건"),("contract_ended","계약 종료","건")):
             n = finite(disc.get(key)); values.append((title, f"{n:,.0f}{unit}" if n is not None and n >= 0 else "확인 필요"))
         stat_strip(values)
         plain("산식: (계약 해지 + 종료) ÷ 연초 가맹점 수 × 100. 폐업률이나 창업 실패율과 동일하지 않으며 종합 검토 필요도에 반영하지 않습니다.")
+        for flag in contract_flags:
+            plain(flag.get("evidence") or "계약 해지·종료 사유를 확인해 주세요.")
     with st.container(key="diagnosis_documents"):
         diagnosis_heading("03", "가맹점주가 확인해야 할 사항", "공개 문서를 분석하여 추가 확인이 필요한 거래 및 계약 조건을 정리합니다.", target="findings")
-        flags = diagnosis.get("review_flags", [])
+        flags = document_flags
         if not flags:
             st.info("반환된 문서 확인 항목이 없습니다. 문제가 없다는 의미는 아닙니다.")
         for i, flag in enumerate(flags):
@@ -493,9 +520,9 @@ def show_diagnosis(diagnosis: dict, available: dict) -> None:
                 if rows:
                     render_report_table(pd.DataFrame(rows).reindex(columns=["분석 항목", "자료 유형", "기준연도"]))
                 else:
-                    render_report_table(default_source_table(year))
+                    render_report_table(default_source_table(year, diagnosis))
             else:
-                render_report_table(default_source_table(year))
+                render_report_table(default_source_table(year, diagnosis))
             show_benchmark_sources(signals, year)
             st.markdown(
                 '<section class="fc-scope-block"><h3 class="fc-h3">분석 대상 및 범위</h3>'
@@ -506,6 +533,7 @@ def show_diagnosis(diagnosis: dict, available: dict) -> None:
                         ("브랜드", diagnosis.get("brand") or "확인 필요"),
                         ("공통 기준연도", f"{year}년" if year is not None else "확인 필요"),
                         ("분석 대상 법인", diagnosis.get("legal_name") or diagnosis.get("corporate_name")),
+                        ("업종 매핑 대상 법인", diagnosis.get("mapping_corporate_name") if not (diagnosis.get("legal_name") or diagnosis.get("corporate_name")) else None),
                         ("재무제표 범위", diagnosis.get("statement_scope")),
                     ) if isinstance(value, str) and value.strip() and value not in ("확인 필요", "nan", "None")
                 )
@@ -677,7 +705,11 @@ def show_report(backend: Backend, available: dict) -> None:
     months_label = f"{months:,.1f}개월" if months is not None else "회수 불가" if finite(avg.get("monthly_net_profit")) is not None and float(avg["monthly_net_profit"]) <= 0 else "자료 확인 필요"
     stats = [("총 투자금",format_money(result.get("total_investment"))),("월 이자 비용",format_money(result.get("monthly_interest"))),("평균 시나리오 회수 기간",months_label)]
     stats_html = ''.join(f'<div><small>{escape(k)}</small><strong>{escape(v)}</strong></div>' for k,v in stats)
-    st.markdown(f'<div class="fc-report-summary"><h2>나의 투자 조건, 무엇을 확인해야 할까요?</h2><div class="fc-stat-strip">{stats_html}</div><h3>핵심 확인 사항</h3><p class="fc-text">{escape(report["summary"])}</p></div>', unsafe_allow_html=True)
+    headline, common_risks = state_ops.report_summary_parts(report)
+    risks_html = ("<h3>브랜드 공통 진단에서 확인한 사항</h3>" + "".join(
+        f'<p class="fc-text">{escape(risk)}</p>' for risk in common_risks
+    )) if common_risks else ""
+    st.markdown(f'<div class="fc-report-summary"><h2>나의 투자 조건, 무엇을 확인해야 할까요?</h2><div class="fc-stat-strip">{stats_html}</div><h3>핵심 확인 사항</h3><p class="fc-text">{escape(headline)}</p>{risks_html}</div>', unsafe_allow_html=True)
     items = report["review_items"]
     if items:
         report_toc("나의 주요 검토 사항", [(f"personal-item-{i}", f"{i+1:02}", item["factor"]) for i,item in enumerate(items)])
@@ -685,7 +717,7 @@ def show_report(backend: Backend, available: dict) -> None:
         st.info("반환된 개별 검토 사항이 없습니다. 투자 안전성을 의미하지 않습니다.")
     for i, item in enumerate(items):
         with st.container(key=f"personal_item_{i}"):
-            evidence_html = ''.join(f'<li>{escape(evidence)}</li>' for evidence in item["evidence"])
+            evidence_html = ''.join(f'<li>{escape(evidence)}</li>' for evidence in state_ops.report_evidence_lines(item))
             st.markdown(
                 f'<div class="fc-personal-heading" id="personal-item-{i}">'
                 f'<span class="fc-personal-number">{i+1:02}</span>'
@@ -716,6 +748,14 @@ def investment_page(backend, tables, diagnosis, available):
             for col, view, label in zip(cols, ("simulation","report"), ("투자 시뮬레이션","AI 맞춤 보고서")):
                 with col:
                     st.button(label, key=f"ui_invest_view_{view}", type="primary" if ss["investment_view"] == view else "secondary", on_click=set_investment_view, args=(view,), use_container_width=True)
+        # Keep the backend's freshness warnings visible in both investment
+        # subviews, since users can enter without reading the full diagnosis.
+        if diagnosis:
+            for warning in dict.fromkeys(diagnosis.get("freshness", [])):
+                st.warning(str(warning))
+            if ss["investment_view"] == "report":
+                for warning in dict.fromkeys((diagnosis.get("benchmark") or {}).get("warnings", [])):
+                    st.warning(str(warning))
         if ss["investment_view"] == "report":
             if ss["simulation_result"] is None:
                 st.info("먼저 투자 조건을 입력하고 시뮬레이션을 완료해 주세요.")
@@ -806,8 +846,6 @@ def main() -> None:
         if backend.preview:
             st.caption("UI PREVIEW · 가상 브랜드·수치·문서·보고서를 표시합니다.")
         else:
-            if ss["selected_brand"] in {f"브랜드 {c}" for c in "ABCDEFGHI"}:
-                st.caption("공개용 자료 · 브랜드명은 비식별 표기입니다.")
             from llm_client import USE_MOCK
             if USE_MOCK:
                 st.caption("[MOCK] 문서 분석 및 AI 해설은 데모 모드입니다.")
