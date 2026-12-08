@@ -117,6 +117,7 @@ def test_personal_report_button_fallback_retry_and_reuse(monkeypatch) -> None:
     at.button(key="generate_personal_report").click().run()
     assert not at.exception
     assert "[MOCK] 입력 조건" in visible_text(at)
+    assert "입력 대출금 5,000만 원, 연 금리 5%, 계산된 월 이자 약 20.83만 원" in visible_text(at)
     assert at.session_state["personal_report_result"]["status"] == "mock"
     assert DISCLAIMER in visible_text(at)
     assert len(report_calls) == 2

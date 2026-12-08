@@ -36,7 +36,7 @@ def personal_inputs():
         }),
         "avg_sales_info": {"value": 24000.0, "basis": "경기도"},
         "total_investment": 15000,
-        "monthly_interest": 30.33,
+        "monthly_interest": 30.333333333333332,
         "errors": [],
     }
     conditions = {
@@ -79,6 +79,8 @@ def test_personal_report_schema_validation_and_prompt(personal_inputs, personal_
     assert [row["status"] for row in data["scenarios"]] == ["unrecoverable", "long_term", "recoverable"]
     for key in ("avg_sales_info", "total_investment", "monthly_interest"):
         assert data[key] == personal_inputs[1][key]
+    assert data["display_values"]["monthly_interest"] == "30.33"
+    assert data["display_values"]["total_investment"] == "15,000"
     assert data["uncertain_months"] == 60
     assert "unrecoverable은 회수 불가" in prompt
     assert "long_term은 uncertain_months 기준 초과" in prompt
@@ -119,8 +121,8 @@ def test_personal_report_fallback_has_same_schema(personal_inputs, personal_resp
     evidence = next(item["evidence"] for item in report["review_items"] if item["factor"] == "투자금 회수 기간")
     assert "보수 회수 불가" in evidence
     assert "평균 75.5개월 (60개월 초과)" in evidence
-    assert "계산된 월 이자 30.33만원" in report["review_items"][0]["evidence"]
-    assert "계산된 총투자금 15000만원" in report["review_items"][1]["evidence"]
+    assert "입력 대출금 7,000만 원, 연 금리 5.2%, 계산된 월 이자 약 30.33만 원" in report["review_items"][0]["evidence"]
+    assert "계산된 총투자금 15,000만 원" in report["review_items"][1]["evidence"]
     validated = write_personalized_report(*personal_inputs, Mock(return_value=json.dumps(report)))
     assert validated == {"status": "success", "report": report}
 
