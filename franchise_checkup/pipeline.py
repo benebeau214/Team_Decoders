@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import math
 from collections.abc import Callable
 from pathlib import Path
 import re
@@ -11,8 +12,13 @@ import pandas as pd
 from franchise_checkup.data_loader import (
     CSV_NAMES,
     REQUIRED_COLUMNS,
+    DataLoadError,
+    UnsupportedBrandError,
+    get_brand_benchmark,
+    load_reference_tables,
     load_csv_table,
     select_avg_sales,
+    supported_brands,
 )
 from franchise_checkup.llm_tasks import write_report
 from llm_client import llm_call
@@ -34,17 +40,25 @@ try:
     from franchise_checkup.signals import (
         calc_financial_ratios,
         calc_termination_rate,
+        judge_review_priority,
         judge_risk_signals,
         cross_check_documents,
     )
-    from franchise_checkup.payback import simulate_payback
+    from franchise_checkup.payback import (
+        calc_monthly_interest,
+        calc_total_investment,
+        simulate_payback,
+    )
     _ANALYSIS_IMPORT_ERROR: ImportError | None = None
 except ImportError as error:
     # Some working branches do not yet contain these modules. Keep the app
     # importable so it can show a useful message instead of crashing at import.
     simulate_payback = None
+    calc_total_investment = None
+    calc_monthly_interest = None
     calc_financial_ratios = None
     calc_termination_rate = None
+    judge_review_priority = None
     judge_risk_signals = None
     cross_check_documents = None
     _ANALYSIS_IMPORT_ERROR = error
@@ -52,9 +66,8 @@ except ImportError as error:
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
-# These are the V1 reference values documented in design_doc_v1.md and its
-# acceptance cases. The existing judge/simulator functions require these as
-# arguments and expose no shared constants.
+# V1 판정값은 signals.py 담당자가 새 검토 필요도 규칙으로 교체하기 전까지
+# 기존 동작을 유지한다. 한국은행 기준자료는 별도 ``benchmark``로 전달한다.
 RISK_THRESHOLDS = {
     "debt_warn": 200,
     "debt_danger": 400,
@@ -201,11 +214,20 @@ def _one_row(
     return rows.iloc[0].to_dict()
 
 
-def common_brands(financial: pd.DataFrame, disclosure: pd.DataFrame) -> list[str]:
-    """본사 재무와 정보공개서에 모두 자료가 있는 브랜드명 목록을 반환한다."""
+def common_brands(
+    financial: pd.DataFrame,
+    disclosure: pd.DataFrame,
+    allowed_brands: list[str] | None = None,
+) -> list[str]:
+    """두 핵심 표에 있고 내부 기준자료도 지원하는 브랜드만 반환한다."""
     financial_brands = set(financial["brand"].dropna().astype(str).str.strip())
     disclosure_brands = set(disclosure["brand"].dropna().astype(str).str.strip())
-    return sorted(brand for brand in financial_brands & disclosure_brands if brand)
+    if allowed_brands is None:
+        allowed_brands = supported_brands(load_reference_tables())
+    allowed = set(allowed_brands)
+    return sorted(
+        brand for brand in financial_brands & disclosure_brands & allowed if brand
+    )
 
 
 def list_regions(region_table: pd.DataFrame) -> list[str]:
@@ -304,10 +326,222 @@ def _safe_clause_review_flags(clause_text, extractor, call_llm):
         return [{"issue": "불리한 계약 조항 추출 실패", "evidence": "원문을 확인해 주세요."}]
 
 
+def _document_review(
+    tables: dict[str, pd.DataFrame],
+    brand: str,
+    year: int,
+    year_summary: dict[str, int | None],
+    disc_row: dict[str, Any],
+    warnings: list[str],
+    call_llm: Callable[[str], str],
+) -> tuple[list[str], list[dict[str, Any]], dict[str, Any] | None, dict[str, Any] | None]:
+    """기준연도 최신성 경고와 감사 주석·계약 조항 확인 목록을 만든다."""
+    freshness = _freshness_warnings(
+        year,
+        year_summary["financial_latest"],
+        year_summary["disclosure_latest"],
+        _latest_year(_brand_rows(tables["audit_notes.csv"], brand)),
+        _latest_year(_brand_rows(tables["disclosure_clauses.csv"], brand)),
+    )
+    review_flags: list[dict[str, Any]] = [
+        {"issue": "기준연도 최신성 확인", "evidence": warning}
+        for warning in freshness
+    ]
+    audit = _one_row(tables["audit_notes.csv"], brand, year, "감사보고서 주석", warnings)
+    clauses = _one_row(tables["disclosure_clauses.csv"], brand, year, "계약 조항", warnings)
+    if audit is None:
+        review_flags.append({
+            "issue": "감사보고서 주석 자료 누락",
+            "evidence": f"{year}년 자료가 없어 특수관계자 거래 추출과 교차 확인을 수행하지 못했습니다.",
+        })
+    else:
+        review_flags.extend(_safe_audit_review_flags(
+            audit.get("note_text"), disc_row, extract_related_party_deals,
+            cross_check_documents, call_llm,
+        ))
+    if clauses is None:
+        review_flags.append({
+            "issue": "정보공개서 계약 조항 자료 누락",
+            "evidence": f"{year}년 자료가 없어 불리한 조항 추출을 수행하지 못했습니다.",
+        })
+    else:
+        review_flags.extend(_safe_clause_review_flags(
+            clauses.get("clause_text"), extract_unfavorable_clauses, call_llm,
+        ))
+    return freshness, review_flags, audit, clauses
+
+
+def _priority_benchmark(benchmark: dict[str, Any]) -> dict[str, Any] | None:
+    """get_brand_benchmark 결과를 judge_review_priority 입력 형식으로 바꾼다."""
+    metrics = benchmark.get("metrics") or {}
+    if all(value is None for value in metrics.values()):
+        return None
+    sources = sorted({
+        str(source.get("source_file")) for source in benchmark.get("sources", [])
+        if source.get("source_file")
+    })
+    return {
+        "industry_code": benchmark.get("industry_code"),
+        "industry_name": benchmark.get("industry_name"),
+        "year": benchmark.get("reference_year"),
+        "source": ", ".join(sources) or None,
+        "debt_ratio": metrics.get("debt_ratio"),
+        "op_margin": metrics.get("operating_margin"),
+    }
+
+
+# judge_review_priority의 항목 이름 중 UI(app.py) 표시 이름과 다른 것.
+_UI_SIGNAL_NAMES = {"자본 상태": "자본잠식"}
+
+
+def _diagnosis_signals(review_priority: dict[str, Any]) -> list[dict[str, Any]]:
+    """검토 필요도 항목을 UI가 읽는 signals 목록으로 바꾼다.
+
+    항목별 업종 기준값·출처는 UI의 attach_benchmarks가 benchmark 원본에서 붙이므로
+    여기서는 이름·판정·값·사유만 담는다.
+    """
+    return [
+        {
+            "item": _UI_SIGNAL_NAMES.get(item["item"], item["item"]),
+            "level": item["level"],
+            "value": item["value"],
+            "reason": item["reason"],
+        }
+        for item in review_priority["items"]
+    ]
+
+
+def _overall_reason(review_priority: dict[str, Any]) -> str:
+    """종합 검토 필요도의 근거 문장을 만든다."""
+    level = review_priority["level"]
+    if level is None:
+        return "일부 재무 지표나 업종 기준자료가 없어 종합 검토 필요도를 판정하지 않았습니다. 자료를 확인해 주세요."
+    if level == "낮음":
+        return "부채비율·영업이익률이 업종 종합값 기준을 충족하고 자본잠식이 없습니다."
+    return " ".join(item["reason"] for item in review_priority["items"] if item["level"] == level)
+
+
+def run_brand_diagnosis(
+    tables: dict[str, pd.DataFrame],
+    reference_tables: dict[str, pd.DataFrame] | None,
+    brand: str,
+    call_llm: Callable[[str], str] | None = None,
+) -> dict[str, Any]:
+    """개인 투자 조건 없이 브랜드 공통 진단만 실행한다.
+
+    투자 조건이 바뀌어도 다시 실행할 필요가 없도록 사용자 입력을 받지 않는다.
+    기준연도는 run_checkup·prepare_simulation_data와 같은 _common_year_summary로 고른다.
+
+    Args:
+        tables: 정제 데이터 5종.
+        reference_tables: 브랜드 업종 매핑과 한국은행 기준자료.
+            None이면 load_reference_tables()로 저장소 기준자료를 불러온다.
+        brand: 지원 브랜드명.
+        call_llm: 문서 분석에 쓸 LLM 함수. None이면 llm_client.llm_call.
+
+    Returns:
+        brand, year, year_summary, fin_row, disc_row, ratios, review_priority,
+        termination_rate, overall_level, overall_reason, signals, benchmark,
+        freshness, review_flags, audit_text, clause_text, warnings 키를 가진 dict.
+        review_priority는 judge_review_priority의 반환값이다.
+        overall_level·overall_reason·signals는 UI 표시용으로 같은 판정을 옮긴 것이며,
+        판정 불가면 overall_level은 "자료 확인 필요"다. benchmark는
+        get_brand_benchmark 반환값 원본이다.
+
+    Raises:
+        PipelineError: 지원 대상 외 브랜드, 분석 모듈 import 실패,
+            데이터 표·필수 컬럼·기준자료 누락, 브랜드 자료 없음,
+            공통 기준연도 없음, 기준연도 행 누락·중복.
+    """
+    call_llm = call_llm or llm_call
+    warnings: list[str] = []
+
+    if _ANALYSIS_IMPORT_ERROR is not None:
+        raise PipelineError(
+            "분석 모듈을 불러오지 못했습니다. 누락된 모듈 또는 의존성을 확인해 주세요: "
+            f"{_ANALYSIS_IMPORT_ERROR}"
+        )
+    if not isinstance(brand, str) or not brand.strip():
+        raise PipelineError("브랜드를 선택해 주세요.")
+    brand = brand.strip()
+    _check_tables(tables)
+    try:
+        references = reference_tables if reference_tables is not None else load_reference_tables()
+        if brand not in supported_brands(references):
+            raise PipelineError(f"{brand}은(는) 현재 서비스 지원 대상 브랜드가 아닙니다.")
+    except DataLoadError as error:
+        raise PipelineError(f"업종 기준자료를 불러오지 못했습니다: {error}") from error
+
+    financial = _brand_rows(tables["hq_financials.csv"], brand)
+    disclosure = _brand_rows(tables["franchise_disclosure.csv"], brand)
+    if financial.empty or disclosure.empty:
+        raise PipelineError("선택한 브랜드의 본사 재무 또는 정보공개서 자료가 없습니다.")
+
+    year_summary = _common_year_summary(financial, disclosure)
+    year = year_summary["selected"]
+    if year is None:
+        raise PipelineError("본사 재무와 정보공개서에서 일치하는 기준연도를 찾지 못했습니다.")
+
+    try:
+        benchmark = get_brand_benchmark(brand, year, references)
+    except UnsupportedBrandError as error:
+        raise PipelineError(str(error)) from error
+    except (DataLoadError, ValueError) as error:
+        raise PipelineError(f"업종 기준자료를 연결하지 못했습니다: {error}") from error
+
+    fin_row = _one_row(tables["hq_financials.csv"], brand, year, "본사 재무", warnings)
+    disc_row = _one_row(tables["franchise_disclosure.csv"], brand, year, "정보공개서", warnings)
+    if fin_row is None or disc_row is None:
+        raise PipelineError("기준연도 자료가 불완전해 분석을 진행하지 못했습니다.", warnings)
+
+    ratios = calc_financial_ratios(fin_row)
+    review_priority = judge_review_priority(ratios, _priority_benchmark(benchmark))
+    termination_rate = calc_termination_rate(disc_row)
+    warnings.extend(benchmark["warnings"])
+
+    freshness, review_flags, audit, clauses = _document_review(
+        tables, brand, year, year_summary, disc_row, warnings, call_llm,
+    )
+    # 계약 종료율은 종합 검토 필요도에 넣지 않고 사실값과 계약 확인 항목으로만 보여준다.
+    review_flags[0:0] = [
+        {
+            "issue": "계약 종료율 확인",
+            "evidence": (
+                f"{year}년 계약 해지·종료 비율은 {termination_rate:.2f}%입니다. "
+                "공인 비교 기준이 없어 검토 필요도에는 반영하지 않았습니다. 해지·종료 사유를 확인해 주세요."
+                if termination_rate is not None
+                else f"{year}년 계약 종료율을 계산할 자료가 없습니다. 정보공개서의 가맹점 변동 현황을 확인해 주세요."
+            ),
+        },
+        *(
+            {"issue": "업종 기준자료 확인", "evidence": warning}
+            for warning in benchmark["warnings"]
+        ),
+    ]
+
+    return {
+        "brand": brand, "year": year, "year_summary": year_summary,
+        "fin_row": fin_row, "disc_row": disc_row, "ratios": ratios,
+        "review_priority": review_priority, "termination_rate": termination_rate,
+        # UI(app.py) 표시용 키. 판정 내용은 review_priority와 같다.
+        "overall_level": review_priority["level"] or "자료 확인 필요",
+        "overall_reason": _overall_reason(review_priority),
+        "signals": _diagnosis_signals(review_priority),
+        "benchmark": benchmark, "freshness": freshness, "review_flags": review_flags,
+        "audit_text": audit.get("note_text") if audit is not None else None,
+        "clause_text": clauses.get("clause_text") if clauses is not None else None,
+        "warnings": warnings,
+    }
+
+
 def run_checkup(
     user_input: dict[str, Any],
     tables: dict[str, pd.DataFrame],
     call_llm: Callable[[str], str] | None = None,
+    reference_tables: dict[str, pd.DataFrame] | None = None,
+    *,
+    include_report: bool = True,
+    include_simulation: bool = True,
 ) -> dict[str, Any]:
     """재무·계약 분석부터 보고서 작성까지 전체 워크플로우를 실행한다.
 
@@ -316,11 +550,16 @@ def run_checkup(
         tables: load_tables의 반환값.
         call_llm: 프롬프트(str)를 받아 JSON 문자열을 반환하는 함수.
             None이면 llm_client.llm_call을 사용한다.
+        reference_tables: 브랜드 업종 매핑과 한국은행 기준자료. None이면
+            저장소의 data 디렉터리에서 내부 기준자료를 불러온다.
+        include_report: 기존 종합 보고서 생성 여부. 앱의 맞춤 보고서는 버튼으로 생성한다.
+        include_simulation: 기존 종합 흐름에서 회수 기간을 계산할지 여부.
 
     Returns:
         화면이 필요로 하는 모든 결과를 담은 dict. 키는 user_input, year,
         year_summary, fin_row, disc_row, ratios, termination_rate, signals,
-        freshness, review_flags, audit_text, clause_text, avg_sales_info,
+        benchmark, freshness, review_flags, audit_text, clause_text,
+        avg_sales_info,
         payback_df, report, warnings (자세한 구조는 docs/schema.md).
         회수 기간 계산이나 보고서 작성이 실패하면 payback_df, report는 None이고
         나머지 결과는 그대로 반환한다.
@@ -355,6 +594,14 @@ def run_checkup(
     if year is None:
         raise PipelineError("본사 재무와 정보공개서에서 일치하는 기준연도를 찾지 못했습니다.")
 
+    try:
+        references = reference_tables or load_reference_tables()
+        benchmark = get_brand_benchmark(brand, year, references)
+    except UnsupportedBrandError as error:
+        raise PipelineError(str(error)) from error
+    except (DataLoadError, ValueError) as error:
+        raise PipelineError(f"업종 기준자료를 연결하지 못했습니다: {error}") from error
+
     fin_row = _one_row(tables["hq_financials.csv"], brand, year, "본사 재무", warnings)
     disc_row = _one_row(tables["franchise_disclosure.csv"], brand, year, "정보공개서", warnings)
     if fin_row is None or disc_row is None:
@@ -363,6 +610,7 @@ def run_checkup(
     ratios = calc_financial_ratios(fin_row)
     termination_rate = calc_termination_rate(disc_row)
     signals = judge_risk_signals(ratios, termination_rate, RISK_THRESHOLDS)
+    warnings.extend(benchmark["warnings"])
 
     freshness = _freshness_warnings(
         year,
@@ -376,6 +624,10 @@ def run_checkup(
         {"issue": "기준연도 최신성 확인", "evidence": warning}
         for warning in freshness
     ]
+    review_flags.extend(
+        {"issue": "업종 기준자료 확인", "evidence": warning}
+        for warning in benchmark["warnings"]
+    )
     audit = _one_row(tables["audit_notes.csv"], brand, year, "감사보고서 주석", warnings)
     clauses = _one_row(tables["disclosure_clauses.csv"], brand, year, "계약 조항", warnings)
     if audit is None:
@@ -398,46 +650,275 @@ def run_checkup(
             clauses.get("clause_text"), extract_unfavorable_clauses, call_llm,
         ))
 
-    region_rows = _regional_rows(tables["region_sales.csv"], brand, year)
     avg_sales_info: dict[str, Any] | None = None
     payback_df: pd.DataFrame | None = None
-    try:
-        avg_sales_info = select_avg_sales(
-            disc_row, region_rows, user_input["region"].strip()
-        )
-        payback_input = {
-            key: user_input[key]
-            for key in ("deposit", "key_money", "loan_amount", "loan_rate")
-        }
-        payback_disc = {
-            **disc_row,
-            "avg_annual_sales": avg_sales_info["value"],
-        }
-        payback_df = simulate_payback(
-            payback_disc, payback_input, PAYBACK_SCENARIOS
-        )
-    except Exception:
-        logger.exception("Payback calculation failed")
-        review_flags.append({
-            "issue": "투자 회수 기간 계산 확인 필요",
-            "evidence": "입력값과 기준연도 매출 자료를 확인해 주세요.",
-        })
+    if include_simulation:
+        try:
+            region_rows = _regional_rows(tables["region_sales.csv"], brand, year)
+            avg_sales_info = select_avg_sales(
+                disc_row, region_rows, user_input["region"].strip()
+            )
+            payback_input = {
+                key: user_input[key]
+                for key in ("deposit", "key_money", "loan_amount", "loan_rate")
+            }
+            payback_disc = {
+                **disc_row,
+                "avg_annual_sales": avg_sales_info["value"],
+            }
+            payback_df = simulate_payback(
+                payback_disc, payback_input, PAYBACK_SCENARIOS
+            )
+        except Exception:
+            logger.exception("Payback calculation failed")
+            review_flags.append({
+                "issue": "투자 회수 기간 계산 확인 필요",
+                "evidence": "입력값과 기준연도 매출 자료를 확인해 주세요.",
+            })
 
     report = None
-    try:
-        report = write_report(signals, payback_df, review_flags, user_input["user_type"], call_llm)
-    except Exception:
-        logger.exception("Report generation failed")
+    if include_report:
+        try:
+            report = write_report(signals, payback_df, review_flags, user_input["user_type"], call_llm)
+        except Exception:
+            logger.exception("Report generation failed")
     return {
         "user_input": dict(user_input), "year": year, "year_summary": year_summary,
         "fin_row": fin_row, "disc_row": disc_row, "ratios": ratios,
         "termination_rate": termination_rate, "signals": signals,
+        "benchmark": benchmark,
         "freshness": freshness, "review_flags": review_flags,
         "audit_text": audit.get("note_text") if audit is not None else None,
         "clause_text": clauses.get("clause_text") if clauses is not None else None,
         "avg_sales_info": avg_sales_info, "payback_df": payback_df, "report": report,
         "warnings": warnings,
     }
+
+
+# --- 투자 시뮬레이션 독립 실행 (15주차 Must 2) ---------------------------------
+
+SIMULATION_INPUT_LABELS = {
+    "deposit": "임차 보증금",
+    "key_money": "영업 권리금",
+    "loan_amount": "창업 대출금",
+    "loan_rate": "대출 금리",
+}
+_BRAND_DATA_KEYS = ("year", "disc_row", "region_rows")
+
+
+def _finite_number(value: Any) -> float | None:
+    """bool이 아닌 유한한 숫자면 float로, 그 외(None·NaN·무한대·문자 등)는 None."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _simulation_error(source: str, field: str, message: str) -> dict[str, str]:
+    return {"source": source, "field": field, "message": message}
+
+
+def _payback_status(payback_months: float, uncertain: bool) -> str:
+    """회수 기간을 회수 가능·장기 회수·회수 불가 코드로 바꾼다.
+
+    60개월 경계는 simulate_payback이 반올림 전 값으로 계산한 uncertain을 따른다.
+    반올림된 payback_months로 다시 비교하면 60.04개월이 60.0으로 보여
+    uncertain과 status가 어긋날 수 있기 때문이다.
+    """
+    if math.isnan(payback_months):
+        return "unrecoverable"
+    if uncertain:
+        return "long_term"
+    return "recoverable"
+
+
+def prepare_simulation_data(
+    tables: dict[str, pd.DataFrame],
+    brand: str,
+) -> dict[str, Any]:
+    """투자 시뮬레이션에 필요한 브랜드 자료를 꺼낸다.
+
+    run_checkup()과 같은 기준연도 로직(_common_year_summary)을 사용하므로
+    브랜드 진단과 시뮬레이션이 같은 연도 자료를 쓴다. LLM은 호출하지 않는다.
+
+    Args:
+        tables: load_tables 또는 load_tables_from_uploads의 반환값.
+        brand: 선택한 브랜드명.
+
+    Returns:
+        brand(공백 제거), year, disc_row(기준연도 정보공개서 1행),
+        region_rows(해당 브랜드·연도의 지역 매출 행), warnings를 담은 dict.
+
+    Raises:
+        PipelineError: 테이블·필수 컬럼 누락, 브랜드명 오류, 브랜드 자료 없음,
+            공통 기준연도 없음, 기준연도 정보공개서 행 누락·중복.
+    """
+    _check_tables(tables)
+    if not isinstance(brand, str) or not brand.strip():
+        raise PipelineError("브랜드를 선택해 주세요.")
+    brand = brand.strip()
+
+    financial = _brand_rows(tables["hq_financials.csv"], brand)
+    disclosure = _brand_rows(tables["franchise_disclosure.csv"], brand)
+    if financial.empty or disclosure.empty:
+        raise PipelineError("선택한 브랜드의 본사 재무 또는 정보공개서 자료가 없습니다.")
+
+    year = _common_year_summary(financial, disclosure)["selected"]
+    if year is None:
+        raise PipelineError("본사 재무와 정보공개서에서 일치하는 기준연도를 찾지 못했습니다.")
+
+    warnings: list[str] = []
+    disc_row = _one_row(tables["franchise_disclosure.csv"], brand, year, "정보공개서", warnings)
+    if disc_row is None:
+        raise PipelineError(
+            "기준연도 정보공개서 자료가 불완전해 투자 시뮬레이션을 진행하지 못했습니다.",
+            warnings,
+        )
+
+    return {
+        "brand": brand,
+        "year": year,
+        "disc_row": disc_row,
+        "region_rows": _regional_rows(tables["region_sales.csv"], brand, year),
+        "warnings": warnings,
+    }
+
+
+def run_investment_simulation(
+    brand_data: dict[str, Any],
+    user_input: dict[str, Any],
+) -> dict[str, Any]:
+    """투자 조건으로 보수·평균·낙관 3개 시나리오의 회수 기간을 계산한다.
+
+    브랜드 진단과 LLM을 다시 실행하지 않으므로, 투자 조건이 바뀔 때마다
+    이 함수만 다시 호출하면 된다. 입력·데이터 문제는 예외 대신 errors로 반환한다.
+
+    Args:
+        brand_data: prepare_simulation_data()의 반환값. year, disc_row,
+            region_rows가 필요하다.
+        user_input: region, deposit, key_money, loan_amount, loan_rate가 필요하다.
+            brand, user_type은 있어도 사용하지 않는다.
+
+    Returns:
+        ok(bool), payback_df(simulate_payback의 4개 열 + status 열, 실패 시 None),
+        avg_sales_info({value, basis} 또는 None), total_investment,
+        monthly_interest(계산 불가 시 None), errors(list of {source, field,
+        message}; source는 "input" 또는 "data")를 담은 dict.
+        status는 "recoverable" | "long_term" | "unrecoverable"이다.
+
+    Raises:
+        PipelineError: 분석 모듈 import 실패.
+        ValueError: brand_data·user_input이 dict가 아니거나, brand_data에
+            year·disc_row·region_rows가 없거나 형식이 잘못된 경우(호출 코드 오류).
+    """
+    if _ANALYSIS_IMPORT_ERROR is not None:
+        raise PipelineError(
+            "분석 모듈을 불러오지 못했습니다. 누락된 모듈 또는 의존성을 확인해 주세요: "
+            f"{_ANALYSIS_IMPORT_ERROR}"
+        )
+    if not isinstance(brand_data, dict):
+        raise ValueError("brand_data는 dict여야 합니다.")
+    missing = [key for key in _BRAND_DATA_KEYS if key not in brand_data]
+    if missing:
+        raise ValueError(f"brand_data에 필요한 키가 없습니다: {', '.join(missing)}")
+    disc_row = brand_data["disc_row"]
+    region_rows = brand_data["region_rows"]
+    if not isinstance(disc_row, dict) or not isinstance(region_rows, pd.DataFrame):
+        raise ValueError("brand_data의 disc_row는 dict, region_rows는 DataFrame이어야 합니다.")
+    if not isinstance(user_input, dict):
+        raise ValueError("user_input은 dict여야 합니다.")
+
+    errors: list[dict[str, str]] = []
+
+    # 1) 사용자 입력: 첫 오류에서 멈추지 않고 필드별로 모두 모은다.
+    region = user_input.get("region")
+    region = region.strip() if isinstance(region, str) else ""
+    if not region:
+        errors.append(_simulation_error("input", "region", "창업 예정 지역을 선택해 주세요."))
+
+    values: dict[str, float] = {}
+    for field, label in SIMULATION_INPUT_LABELS.items():
+        raw = user_input.get(field)
+        number = _finite_number(raw)
+        if raw is None:
+            message = f"{label} 값을 입력해 주세요."
+        elif number is None:
+            message = f"{label} 값은 숫자로 입력해 주세요."
+        elif number < 0:
+            message = f"{label} 값은 0 이상이어야 합니다."
+        elif field == "loan_rate" and number > 100:
+            message = "대출 금리는 0% 이상 100% 이하로 입력해 주세요."
+        else:
+            values[field] = number
+            continue
+        errors.append(_simulation_error("input", field, message))
+
+    # 2) 브랜드 자료: 결측을 0으로 바꾸지 않고 계산 불가로 알린다.
+    startup_cost = _finite_number(disc_row.get("startup_cost"))
+    if startup_cost is None or startup_cost < 0:
+        startup_cost = None
+        errors.append(_simulation_error(
+            "data", "startup_cost",
+            "이 브랜드는 창업비용 자료가 없거나 올바르지 않아 회수 기간을 계산할 수 없습니다.",
+        ))
+
+    avg_sales_info: dict[str, Any] | None = None
+    if region:
+        try:
+            avg_sales_info = select_avg_sales(disc_row, region_rows, region)
+        except ValueError:
+            errors.append(_simulation_error(
+                "data", "avg_annual_sales",
+                "이 브랜드는 평균매출 자료가 없거나 올바르지 않아 회수 기간을 계산할 수 없습니다.",
+            ))
+
+    # 3) 계산 가능한 값은 오류가 있어도 채운다.
+    total_investment = None
+    if startup_cost is not None and "deposit" in values and "key_money" in values:
+        total_investment = calc_total_investment(
+            startup_cost, values["deposit"], values["key_money"]
+        )
+    monthly_interest = None
+    if "loan_amount" in values and "loan_rate" in values:
+        monthly_interest = calc_monthly_interest(values["loan_amount"], values["loan_rate"])
+
+    result: dict[str, Any] = {
+        "ok": False,
+        "payback_df": None,
+        "avg_sales_info": avg_sales_info,
+        "total_investment": total_investment,
+        "monthly_interest": monthly_interest,
+        "errors": errors,
+    }
+    if errors:
+        return result
+
+    # 4) 시나리오 계산. 원본 disc_row는 바꾸지 않고 복사본을 넘긴다.
+    payback_disc = {
+        **disc_row,
+        "startup_cost": startup_cost,
+        "avg_annual_sales": avg_sales_info["value"],
+    }
+    try:
+        payback_df = simulate_payback(payback_disc, values, PAYBACK_SCENARIOS)
+    except ValueError:
+        logger.exception("Investment simulation failed")
+        errors.append(_simulation_error(
+            "data", "simulation",
+            "회수 기간 계산 중 자료 문제가 발견되었습니다. 입력값과 브랜드 자료를 확인해 주세요.",
+        ))
+        return result
+
+    payback_df["status"] = [
+        _payback_status(months, uncertain)
+        for months, uncertain in zip(payback_df["payback_months"], payback_df["uncertain"])
+    ]
+    result["ok"] = True
+    result["payback_df"] = payback_df
+    return result
 
 
 def main(argv: list[str] | None = None) -> int:

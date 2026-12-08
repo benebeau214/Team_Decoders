@@ -2,7 +2,12 @@ import math
 
 import pytest
 
-from franchise_checkup.payback import calc_payback_months, simulate_payback
+from franchise_checkup.payback import (
+    calc_monthly_interest,
+    calc_payback_months,
+    calc_total_investment,
+    simulate_payback,
+)
 
 DISC = {"startup_cost": 10000, "avg_annual_sales": 24000}
 USER = {"deposit": 2000, "key_money": 3000, "loan_amount": 0, "loan_rate": 0}
@@ -71,3 +76,19 @@ def test_simulate_payback_missing_user_input_key():
     user = {k: v for k, v in USER.items() if k != "loan_rate"}
     with pytest.raises(ValueError, match="입력 누락"):
         simulate_payback(DISC, user, SCEN)
+
+# 4. 15주차: 창업비용 결측 방어와 공용 계산 함수
+
+def test_simulate_payback_startup_cost_nan_raises():
+    # CSV 빈칸(NaN)이 "회수 불가"로 잘못 표시되지 않고 오류로 걸러져야 한다.
+    with pytest.raises(ValueError, match="창업비용 없음"):
+        simulate_payback({**DISC, "startup_cost": float("nan")}, USER, SCEN)
+
+
+def test_calc_total_investment_normal():
+    assert calc_total_investment(10000, 2000, 3000) == 15000
+
+
+def test_calc_monthly_interest_normal_and_zero_rate():
+    assert calc_monthly_interest(12000, 0) == 0
+    assert calc_monthly_interest(12000, 5.0) == 50
