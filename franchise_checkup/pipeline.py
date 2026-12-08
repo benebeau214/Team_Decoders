@@ -315,6 +315,9 @@ def run_checkup(
     user_input: dict[str, Any],
     tables: dict[str, pd.DataFrame],
     call_llm: Callable[[str], str] | None = None,
+    *,
+    include_report: bool = True,
+    include_simulation: bool = True,
 ) -> dict[str, Any]:
     """재무·계약 분석부터 보고서 작성까지 전체 워크플로우를 실행한다.
 
@@ -323,6 +326,8 @@ def run_checkup(
         tables: load_tables의 반환값.
         call_llm: 프롬프트(str)를 받아 JSON 문자열을 반환하는 함수.
             None이면 llm_client.llm_call을 사용한다.
+        include_report: 기존 종합 보고서 생성 여부. 앱의 맞춤 보고서는 버튼으로 생성한다.
+        include_simulation: 기존 종합 흐름에서 회수 기간을 계산할지 여부.
 
     Returns:
         화면이 필요로 하는 모든 결과를 담은 dict. 키는 user_input, year,
@@ -405,36 +410,38 @@ def run_checkup(
             clauses.get("clause_text"), extract_unfavorable_clauses, call_llm,
         ))
 
-    region_rows = _regional_rows(tables["region_sales.csv"], brand, year)
     avg_sales_info: dict[str, Any] | None = None
     payback_df: pd.DataFrame | None = None
-    try:
-        avg_sales_info = select_avg_sales(
-            disc_row, region_rows, user_input["region"].strip()
-        )
-        payback_input = {
-            key: user_input[key]
-            for key in ("deposit", "key_money", "loan_amount", "loan_rate")
-        }
-        payback_disc = {
-            **disc_row,
-            "avg_annual_sales": avg_sales_info["value"],
-        }
-        payback_df = simulate_payback(
-            payback_disc, payback_input, PAYBACK_SCENARIOS
-        )
-    except Exception:
-        logger.exception("Payback calculation failed")
-        review_flags.append({
-            "issue": "투자 회수 기간 계산 확인 필요",
-            "evidence": "입력값과 기준연도 매출 자료를 확인해 주세요.",
-        })
+    if include_simulation:
+        try:
+            region_rows = _regional_rows(tables["region_sales.csv"], brand, year)
+            avg_sales_info = select_avg_sales(
+                disc_row, region_rows, user_input["region"].strip()
+            )
+            payback_input = {
+                key: user_input[key]
+                for key in ("deposit", "key_money", "loan_amount", "loan_rate")
+            }
+            payback_disc = {
+                **disc_row,
+                "avg_annual_sales": avg_sales_info["value"],
+            }
+            payback_df = simulate_payback(
+                payback_disc, payback_input, PAYBACK_SCENARIOS
+            )
+        except Exception:
+            logger.exception("Payback calculation failed")
+            review_flags.append({
+                "issue": "투자 회수 기간 계산 확인 필요",
+                "evidence": "입력값과 기준연도 매출 자료를 확인해 주세요.",
+            })
 
     report = None
-    try:
-        report = write_report(signals, payback_df, review_flags, user_input["user_type"], call_llm)
-    except Exception:
-        logger.exception("Report generation failed")
+    if include_report:
+        try:
+            report = write_report(signals, payback_df, review_flags, user_input["user_type"], call_llm)
+        except Exception:
+            logger.exception("Report generation failed")
     return {
         "user_input": dict(user_input), "year": year, "year_summary": year_summary,
         "fin_row": fin_row, "disc_row": disc_row, "ratios": ratios,
