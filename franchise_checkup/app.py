@@ -11,6 +11,7 @@ from typing import SupportsFloat
 
 import pandas as pd
 import streamlit as st
+import streamlit.components.v1 as components
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
@@ -81,8 +82,56 @@ def plain(value) -> None:
     st.markdown(f'<p class="fc-text">{escape(value)}</p>', unsafe_allow_html=True)
 
 
+def request_scroll_top() -> None:
+    # A one-shot request, independent of analysis/cache state.
+    st.session_state["scroll_top_pending"] = True
+    st.session_state["scroll_top_revision"] = st.session_state.get("scroll_top_revision", 0) + 1
+
+
+def scroll_top_if_requested() -> None:
+    if not st.session_state.pop("scroll_top_pending", False):
+        return
+    revision = int(st.session_state.get("scroll_top_revision", 0))
+    # Streamlit has no native page-scroll command. This zero-height component
+    # tries the host's scroll containers after the new page has been rendered.
+    with st.container(key="scroll_top_bridge"):
+        components.html("""
+<script>
+// Navigation revision: """ + str(revision) + """
+(() => {
+  try {
+    const host = window.parent;
+    const doc = host.document;
+    let cancelled = false;
+    const events = ['wheel', 'touchstart', 'pointerdown', 'keydown'];
+    const cancel = () => { cancelled = true; cleanup(); };
+    function cleanup() {
+      events.forEach(event => doc.removeEventListener(event, cancel, true));
+    }
+    events.forEach(event => doc.addEventListener(event, cancel, {capture:true, passive:true}));
+    function resetScroll() {
+      if (cancelled) return;
+      // Reset the actual Streamlit scroll host, not merely the iframe.
+      doc.querySelectorAll('[data-testid="stMain"], [data-testid="stAppViewContainer"], [data-testid="stApp"], section.main').forEach(el => {
+        el.scrollTo({top:0, left:0, behavior:'instant'});
+      });
+      host.scrollTo({top:0, left:0, behavior:'instant'});
+    }
+    host.requestAnimationFrame(() => host.requestAnimationFrame(resetScroll));
+    window.setTimeout(resetScroll, 120);
+    window.setTimeout(() => { resetScroll(); cleanup(); }, 300);
+    window.addEventListener('pagehide', cleanup, {once:true});
+  } catch (_) {
+    // Embedded or restricted deployments may forbid access to the host DOM.
+  }
+})();
+</script>""", height=0, scrolling=False)
+
+
 def go(view: str) -> None:
-    st.session_state["current_view"] = view
+    if st.session_state.get("current_view") != view:
+        st.session_state["current_view"] = view
+        request_scroll_top()
 
 
 def reset_data() -> None:
@@ -159,6 +208,7 @@ def show_explore(backend: Backend, tables: dict, available: dict) -> None:
                         if st.button(label, key=f"ui_brand_{key}", use_container_width=True,
                                      disabled=not available["diagnosis"], help=f"{brand} 브랜드 진단 보기"):
                             state_ops.select_brand(st.session_state, brand)
+                            request_scroll_top()
                             st.rerun()
         # Figma-style feature guide; only features in the current MVP are advertised.
         st.markdown(
@@ -381,7 +431,7 @@ def show_diagnosis(diagnosis: dict, available: dict) -> None:
         if not flags:
             st.info("반환된 문서 확인 항목이 없습니다. 문제가 없다는 의미는 아닙니다.")
         for i, flag in enumerate(flags):
-            with st.container(key=f"diagnosis_finding_{i}", border=True):
+            with st.container(key=f"diagnosis_finding_{i}", border=False):
                 st.markdown(f'<h3 class="fc-h3">{escape(flag.get("issue", "확인 필요"))}</h3>', unsafe_allow_html=True)
                 plain(flag.get("explanation") or flag.get("evidence") or "자료 확인 필요")
                 with st.expander("분석 근거 및 문서 원문"):
@@ -475,7 +525,7 @@ def show_simulation(result: dict) -> None:
     stat_strip([("총 투자금", format_money(result.get("total_investment"))), ("공시 창업비용", format_money(result.get("startup_cost"))), ("월 이자 비용", format_money(result.get("monthly_interest"))), ("연평균 기준 매출", format_money((result.get("avg_sales_info") or {}).get("value")))])
     sales = result.get("avg_sales_info") or {}
     if sales.get("basis"):
-        st.caption(f"적용 매출 기준: {sales['basis']} · 개별 점포의 실제 매출 예측이 아닙니다.")
+        st.markdown(f'<p class="fc-sim-sales-note">적용 매출 기준: {escape(sales["basis"])} · 개별 점포의 실제 매출 예측이 아닙니다.</p>', unsafe_allow_html=True)
     for warning in result.get("warnings", []):
         st.warning(str(warning))
     frame = result.get("payback_df")
@@ -484,30 +534,43 @@ def show_simulation(result: dict) -> None:
         st.warning("유효한 시나리오 결과가 없습니다.")
         return
     rows = frame.to_dict("records")
-    cols = st.columns(3, gap="medium")
-    for col, row in zip(cols, rows):
-        with col:
-            with st.container(border=True):
-                scenario = {"보수": "보수적", "평균": "평균", "낙관": "낙관적"}.get(row["scenario"], row["scenario"])
-                months = finite(row["payback_months"])
-                st.markdown(f'<div class="fc-kicker">{escape(scenario)} 시나리오</div><div class="fc-value">{escape(f"{months:,.1f}개월" if months is not None else "산출 불가")}</div>', unsafe_allow_html=True)
-                assumption = (result.get("scenarios") or {}).get(row["scenario"], {})
-                if finite(assumption.get("sales_factor")) is not None and finite(assumption.get("margin")) is not None:
-                    st.caption(f"매출 {format_percent(100*float(assumption['sales_factor']))} · 이익률 {format_percent(100*float(assumption['margin']))}")
-                st.caption(f"월 예상 순이익: {format_money(row['monthly_net_profit'])}")
-                plain({"recoverable":"회수 가능", "long_term":"장기 회수", "unrecoverable":"회수 불가"}.get(row.get("status")) or describe_payback(row["payback_months"], row.get("uncertain"), row["monthly_net_profit"]))
-    chart = frame.assign(payback_months=frame["payback_months"].map(finite)).dropna(subset=["payback_months"])
-    if not chart.empty:
-        st.bar_chart(chart, x="scenario", y="payback_months", x_label="시나리오", y_label="예상 회수 기간 (개월)", sort=False, color="#315c88")
+    order = {"보수": 0, "평균": 1, "낙관": 2}
+    rows.sort(key=lambda row: order.get(row["scenario"], 3))
+    scenarios = result.get("scenarios") or {}
+    cards, chart_rows = [], []
+    for row in rows:
+        name = row["scenario"]
+        scenario = {"보수": "보수적", "평균": "평균", "낙관": "낙관적"}.get(name, name)
+        months = finite(row["payback_months"])
+        status = {"recoverable": "회수 가능", "long_term": "장기 회수", "unrecoverable": "회수 불가"}.get(row.get("status")) or describe_payback(row["payback_months"], row.get("uncertain"), row["monthly_net_profit"])
+        label = f"{months:,.1f}개월" if months is not None and months >= 0 else "회수 불가" if status == "회수 불가" else "자료 확인 필요"
+        assumption = scenarios.get(name, {})
+        factor, margin = finite(assumption.get("sales_factor")), finite(assumption.get("margin"))
+        assumptions = f"매출 {format_percent(100*factor)} · 이익률 {format_percent(100*margin)}" if factor is not None and margin is not None else "계산 가정 확인 필요"
+        cards.append(f'<article class="fc-sim-card"><h3>{escape(scenario)} 시나리오</h3><strong class="fc-sim-months">{escape(label)}</strong><p class="fc-sim-assumption">{escape(assumptions)}</p><p class="fc-sim-profit">월 예상 순이익 <strong>{escape(format_money(row["monthly_net_profit"]))}</strong></p><p class="fc-sim-status">{escape(status)}</p></article>')
+        chart_rows.append((name, months, label))
+    st.markdown('<div class="fc-sim-cards">' + ''.join(cards) + '</div>', unsafe_allow_html=True)
+    valid_months = [m for _, m, _ in chart_rows if m is not None and m >= 0]
+    if valid_months:
+        scale = max(float(UNCERTAIN_MONTHS), *valid_months)
+        bars = []
+        for name, months, label in chart_rows:
+            width = 100 * months / scale if months is not None and months >= 0 else 0
+            bar = f'<div class="fc-sim-track"><div class="fc-sim-bar" style="width:{width:.6f}%"></div></div>' if months is not None and months >= 0 else '<div class="fc-sim-no-bar">—</div>'
+            bars.append(f'<div class="fc-sim-chart-row"><span>{escape(name)}</span>{bar}<strong>{escape(label)}</strong></div>')
+        st.markdown('<section class="fc-sim-chart"><h3 class="fc-h3">예상 회수 기간 비교</h3><p>단위: 개월 · 막대 길이는 예상 회수 기간을 나타냅니다.</p>' + ''.join(bars) + '</section>', unsafe_allow_html=True)
     else:
         st.info("표시 가능한 회수 기간이 없습니다. 회수 불가 결과는 0개월로 표시하지 않습니다.")
-    with st.expander("계산 가정 및 유의사항"):
-        scenarios = result.get("scenarios") or {}
+    with st.container(key="simulation_assumptions"):
+        st.markdown('<h3 class="fc-h3">계산 가정 및 유의사항</h3>', unsafe_allow_html=True)
         if scenarios:
-            table = [{"시나리오": name, "기준 매출 배율": values.get("sales_factor"), "이익률 가정 (%)": format_percent(100 * float(values["margin"])) if finite(values.get("margin")) is not None else "확인 필요"} for name, values in scenarios.items()]
-            st.dataframe(table, hide_index=True, use_container_width=True)
-        plain("총 투자금은 기본 창업비용, 보증금, 권리금의 합이며, 현재 팀 계산은 대출 원금 상환을 반영하지 않고 월 이자를 비용으로 반영합니다. 세금 등 실제 영업 조건과 다를 수 있습니다.")
-        st.caption(f"{UNCERTAIN_MONTHS}개월 초과 기준은 프로젝트 내부 참고 규칙이며 투자 성공 가능성을 의미하지 않습니다.")
+            table = []
+            for name, values in sorted(scenarios.items(), key=lambda pair: order.get(pair[0], 3)):
+                factor, margin = finite(values.get("sales_factor")), finite(values.get("margin"))
+                table.append([name, format_percent(100*factor) if factor is not None else "확인 필요", format_percent(100*margin) if margin is not None else "확인 필요"])
+            render_report_table(pd.DataFrame(table, columns=["시나리오", "기준 매출 대비", "이익률 가정"]))
+        st.markdown('<div class="fc-sim-notes"><p>총 투자금은 기본 창업비용, 보증금, 권리금의 합입니다. 월 이자를 비용으로 반영하며 대출 원금 상환 일정은 포함하지 않습니다. 세금 등 실제 영업 조건과 다를 수 있습니다.</p>'
+                    f'<p>{UNCERTAIN_MONTHS}개월 초과 기준은 프로젝트 내부 참고 규칙이며 투자 성공 가능성을 의미하지 않습니다.</p></div>', unsafe_allow_html=True)
 
 
 def report_button(backend, available):
@@ -519,7 +582,7 @@ def report_button(backend, available):
     if st.button(label, key="ui_generate_report", type="primary", disabled=ss["simulation_result"] is None):
         with st.spinner("맞춤 보고서를 생성하는 중입니다."):
             state_ops.request_report(ss, backend.report)
-        ss["investment_view"] = "report"
+        set_investment_view("report")
         st.rerun()
 
 
@@ -534,11 +597,11 @@ def show_report(backend: Backend, available: dict) -> None:
         return
     raw = ss["user_input"] or {}
     with st.container(key="report_inputs"):
-        c1,c2 = st.columns([4,1])
+        c1,c2 = st.columns([5,1], vertical_alignment="center")
         with c1:
             st.markdown('<h3 class="fc-h3">보고서에 적용된 입력 조건</h3>', unsafe_allow_html=True)
         with c2:
-            st.button("조건 수정", key="ui_edit_conditions", on_click=set_investment_view, args=("simulation",))
+            st.button("조건 수정", key="ui_edit_conditions", on_click=set_investment_view, args=("simulation",), use_container_width=True)
         stat_strip([("창업 예정 지역",raw.get("region","확인 필요")),("보증금",format_money(raw.get("deposit"))),("권리금",format_money(raw.get("key_money"))),("대출금",format_money(raw.get("loan_amount"))),("대출 금리",format_percent(raw.get("loan_rate")))])
     if ss["report_status"] == "mock":
         st.caption("[MOCK] 디자인 확인용 가상 보고서입니다.")
@@ -557,20 +620,27 @@ def show_report(backend: Backend, available: dict) -> None:
         st.info("반환된 개별 검토 사항이 없습니다. 투자 안전성을 의미하지 않습니다.")
     for i, item in enumerate(items):
         with st.container(key=f"personal_item_{i}"):
-            diagnosis_heading(f"{i+1:02}", item["factor"], item["category"], target=f"personal-item-{i}")
-            st.markdown('<h3 class="fc-h3">나의 투자 상황에서는 어떤 의미인가요?</h3>', unsafe_allow_html=True)
-            plain(item["impact"])
-            st.markdown('<h3 class="fc-h3">분석 근거</h3>', unsafe_allow_html=True)
-            for evidence in item["evidence"]:
-                plain("• " + evidence)
+            evidence_html = ''.join(f'<li>{escape(evidence)}</li>' for evidence in item["evidence"])
+            st.markdown(
+                f'<div class="fc-personal-heading" id="personal-item-{i}">'
+                f'<span class="fc-personal-number">{i+1:02}</span>'
+                f'<h2>{escape(item["factor"])}</h2>'
+                f'<span class="fc-personal-category">{escape(item["category"])}</span></div>'
+                '<div class="fc-personal-copy"><h3>나의 투자 상황에서는 어떤 의미인가요?</h3>'
+                f'<p>{escape(item["impact"])}</p></div>'
+                + ('<div class="fc-personal-evidence"><h3>분석 근거</h3><ul>' + evidence_html + '</ul></div>' if evidence_html else ''),
+                unsafe_allow_html=True,
+            )
             questions(item["questions"], "창업 전에 확인해 보세요")
-    plain(report["disclaimer"])
+    st.markdown(f'<p class="fc-personal-disclaimer">{escape(report["disclaimer"])}</p>', unsafe_allow_html=True)
     if ss["report_status"] == "fallback":
         report_button(backend, available)
 
 
 def set_investment_view(view):
-    st.session_state["investment_view"] = view
+    if st.session_state.get("investment_view") != view:
+        st.session_state["investment_view"] = view
+        request_scroll_top()
 
 
 def investment_page(backend, tables, diagnosis, available):
@@ -606,8 +676,9 @@ def investment_page(backend, tables, diagnosis, available):
         if ss["simulation_result"] is not None:
             with st.container(key="investment_results"):
                 show_simulation(ss["simulation_result"])
-                st.markdown('<div class="fc-review-tip"><b>나의 투자 조건에 대한 해설이 필요하신가요?</b><p>브랜드 공통 진단과 계산 결과를 연결한 개인별 확인 사항을 제공합니다.</p></div>', unsafe_allow_html=True)
-                report_button(backend, available)
+                with st.container(key="simulation_report_cta"):
+                    st.markdown('<div class="fc-sim-cta-copy"><h3 class="fc-h3">나의 투자 조건에 대한 해설이 필요하신가요?</h3><p>브랜드 공통 진단과 계산 결과를 연결한 개인별 확인 사항을 제공합니다.</p></div>', unsafe_allow_html=True)
+                    report_button(backend, available)
 
 
 def main() -> None:
@@ -632,6 +703,7 @@ def main() -> None:
     is_home = ss["current_view"] == "explore" or not ss["selected_brand"]
     tables = load_data(backend)
     if tables is None:
+        scroll_top_if_requested()
         return
     available = backend.available()
     if ss["current_view"] == "explore" or not ss["selected_brand"]:
@@ -640,6 +712,7 @@ def main() -> None:
         if not available["diagnosis"]:
             st.info("브랜드 진단 함수가 아직 연결되지 않았습니다.")
             st.button("브랜드 목록", on_click=go, args=("explore",))
+            scroll_top_if_requested()
             return
         if ss["diagnosis_brand"] != ss["selected_brand"]:
             with st.spinner("브랜드 공통 진단을 실행하는 중입니다."):
@@ -666,6 +739,7 @@ def main() -> None:
     if not is_home:
         st.divider()
         st.caption(DISCLAIMER)
+    scroll_top_if_requested()
 
 
 if __name__ == "__main__":

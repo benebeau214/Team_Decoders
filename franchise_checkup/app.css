@@ -458,8 +458,123 @@
 
 /* V13 — separate the limitations note from the source/scope tables. */
 .st-key-diagnosis_sources .fc-report-limitations {
-  margin-top: 40px !important;
+  margin-top: 36px !important;
 }
 @media (max-width: 700px) {
   .st-key-diagnosis_sources .fc-report-limitations { margin-top: 28px !important; }
+}
+
+/* V14 — simulation layout, shared tables and report CTA. */
+.st-key-diagnosis_documents [class*="st-key-diagnosis_finding_"],
+.st-key-diagnosis_documents [class*="st-key-diagnosis_finding_"] > [data-testid="stVerticalBlock"] {
+  padding:0!important; border:none!important; box-shadow:none!important;
+}
+.st-key-investment_results { --fc-sim-space: 24px; }
+.st-key-investment_results .fc-stat-strip {
+  display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:20px;
+  padding:12px 0 4px;
+}
+.st-key-investment_results .fc-stat-strip > div {min-width:0;}
+.st-key-investment_results .fc-stat-strip strong {overflow-wrap:anywhere;}
+.st-key-investment_results .fc-sim-sales-note {font-size:14px!important;line-height:24px!important;color:#64748b;margin:4px 0 0!important;}
+.fc-sim-cards {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px;margin:var(--fc-sim-space) 0 0;}
+.fc-sim-card {border:1px solid #dce4ed;border-radius:8px;background:#fff;padding:20px;display:flex;flex-direction:column;gap:10px;min-width:0;}
+.fc-sim-card h3 {font-size:15px!important;line-height:24px!important;font-weight:700!important;color:#64748b;margin:0!important;padding:0!important;}
+.fc-sim-months {font-size:28px;line-height:1.35;color:#172033;letter-spacing:-.03em;overflow-wrap:anywhere;}
+.fc-sim-card p {font-size:14px!important;line-height:24px!important;margin:0!important;color:#475569;word-break:keep-all;}
+.fc-sim-profit {border-top:1px solid #e2e8f0;padding-top:12px;}
+.fc-sim-profit strong {display:block;color:#172033;margin-top:3px;}
+.fc-sim-status {font-weight:650;color:#123564!important;}
+.fc-sim-chart {margin:var(--fc-sim-space) 0 0;padding:20px 24px;border:1px solid #dce4ed;border-radius:8px;background:#fff;}
+.fc-sim-chart p {font-size:13px!important;line-height:22px!important;color:#64748b;margin:0 0 20px!important;}
+.fc-sim-chart-row {display:grid;grid-template-columns:48px minmax(0,1fr) minmax(90px,auto);gap:16px;align-items:center;margin:14px 0;color:#334155;font-size:14px;}
+.fc-sim-chart-row strong {font-size:14px;text-align:right;}
+.fc-sim-track {height:16px;background:#edf1f5;border-radius:3px;overflow:hidden;}
+.fc-sim-bar {height:100%;background:#315c88;border-radius:3px;}
+.fc-sim-no-bar {color:#64748b;}
+.st-key-simulation_assumptions {margin-top:32px!important;}
+.st-key-simulation_assumptions .fc-h3 {margin:0 0 12px!important;}
+.fc-sim-notes p {font-size:14px!important;line-height:24px!important;color:#475569;margin:10px 0 0!important;word-break:keep-all;overflow-wrap:break-word;}
+.st-key-simulation_report_cta {margin-top:32px!important;padding:20px 24px!important;background:#f6f8fb;border:1px solid #e2e8f0;border-radius:8px;box-sizing:border-box;}
+.fc-sim-cta-copy h3 {margin:0 0 8px!important;}
+.fc-sim-cta-copy p {font-size:14px!important;line-height:24px!important;color:#475569;margin:0!important;}
+.st-key-simulation_report_cta .st-key-ui_generate_report {margin-top:12px!important;}
+.st-key-investment_results .fc-table-wrap table.fc-data-table {width:100%!important;margin:0!important;border:0!important;border-collapse:separate!important;border-spacing:0!important;table-layout:auto;color:#334155;background:#fff;}
+.st-key-investment_results .fc-data-table th,.st-key-investment_results .fc-data-table td {padding:11px 14px!important;font-size:14px!important;line-height:23px!important;text-align:left!important;vertical-align:top!important;border:0!important;border-bottom:1px solid #dce4ed!important;border-right:1px solid #dce4ed!important;word-break:keep-all;overflow-wrap:anywhere;}
+.st-key-investment_results .fc-data-table thead th {background:#f3f6fa!important;color:#334155!important;font-weight:650!important;}
+.st-key-investment_results .fc-data-table tbody td {background:#fff!important;font-weight:400!important;}
+.st-key-investment_results .fc-data-table th:last-child,.st-key-investment_results .fc-data-table td:last-child {border-right:0!important;}
+.st-key-investment_results .fc-data-table tbody tr:last-child td {border-bottom:0!important;}
+@media(max-width:700px) {
+ .st-key-investment_results {--fc-sim-space:18px;}
+ .st-key-investment_results .fc-stat-strip {grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;}
+ .fc-sim-cards {grid-template-columns:1fr;gap:14px;}
+ .fc-sim-chart {padding:16px;}
+ .fc-sim-chart-row {grid-template-columns:36px minmax(0,1fr) minmax(80px,auto);gap:8px;}
+ .st-key-simulation_report_cta {padding:16px!important;}
+ .st-key-investment_results .fc-data-table th,.st-key-investment_results .fc-data-table td {padding:8px 10px!important;font-size:13px!important;line-height:21px!important;}
+}
+
+
+/* V15 — personal report only: input card, inline category, readable detail. */
+.st-key-investment_page .st-key-report_inputs {
+  box-sizing: border-box;
+  padding: 22px 24px !important;
+  margin: 8px 0 12px !important;
+  min-width: 0;
+}
+.st-key-report_inputs [data-testid="stHorizontalBlock"] {align-items:center!important;}
+.st-key-report_inputs .fc-h3 {margin:0!important;font-size:18px!important;line-height:27px!important;}
+.st-key-report_inputs .st-key-ui_edit_conditions button {min-height:36px!important;max-width:120px;margin-left:auto!important;}
+.st-key-report_inputs .st-key-ui_edit_conditions [data-testid="stButton"] {display:flex;justify-content:flex-end;}
+.st-key-report_inputs .st-key-ui_edit_conditions button p {font-size:14px!important;line-height:22px!important;margin:0!important;}
+.st-key-report_inputs .fc-stat-strip {display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:18px;margin:8px 0 0!important;padding:0!important;}
+.st-key-report_inputs .fc-stat-strip > div {min-width:0;}
+.st-key-report_inputs .fc-stat-strip small {font-size:13px!important;line-height:21px!important;margin-bottom:5px;}
+.st-key-report_inputs .fc-stat-strip strong {font-size:16px!important;line-height:24px!important;overflow-wrap:anywhere;}
+.st-key-investment_page [class*="st-key-personal_item_"] {margin-top:0!important;padding-top:56px!important;}
+.fc-personal-heading {display:flex;align-items:baseline;flex-wrap:wrap;gap:6px 12px;border-bottom:2px solid #123564;padding-bottom:14px;margin:0 0 24px;scroll-margin-top:24px;}
+.fc-personal-heading .fc-personal-number {font-size:14px;line-height:30px;font-weight:750;color:#315d90;}
+.fc-personal-heading h2 {font-size:22px!important;line-height:32px!important;font-weight:700!important;color:#172033;margin:0!important;padding:0!important;letter-spacing:-.025em;flex:0 1 auto;min-width:0;word-break:keep-all;overflow-wrap:break-word;}
+.fc-personal-heading .fc-personal-category {font-size:13px;line-height:22px;color:#64748b;white-space:nowrap;}
+.fc-personal-copy h3,.fc-personal-evidence h3 {font-size:17px!important;line-height:26px!important;font-weight:700!important;color:#172033;margin:0 0 10px!important;padding:0!important;}
+.fc-personal-copy p,.fc-personal-evidence li {font-size:15px!important;line-height:27px!important;color:#334155;word-break:keep-all;overflow-wrap:break-word;white-space:pre-wrap;margin:0!important;}
+.fc-personal-evidence {margin-top:24px;padding:16px 20px;background:#f6f8fa;border-left:3px solid #dce4ed;border-radius:0 6px 6px 0;}
+.fc-personal-evidence ul {margin:0!important;padding-left:20px!important;list-style:disc;}
+.fc-personal-evidence li+li {margin-top:6px!important;}
+.st-key-investment_page [class*="st-key-personal_item_"] .fc-question-box {margin-top:12px!important;padding:20px 24px!important;}
+.st-key-investment_page [class*="st-key-personal_item_"] .fc-question-box h3 {font-size:17px!important;line-height:26px!important;}
+.st-key-investment_page [class*="st-key-personal_item_"] .fc-question-box li {font-size:15px!important;line-height:27px!important;overflow-wrap:break-word;}
+.fc-personal-disclaimer {font-size:13px!important;line-height:23px!important;color:#64748b;margin:28px 0 0!important;word-break:keep-all;overflow-wrap:break-word;}
+@media(max-width:700px) {
+ .st-key-investment_page .st-key-report_inputs {padding:16px!important;}
+ .st-key-report_inputs .fc-stat-strip {grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;}
+ .st-key-report_inputs .st-key-ui_edit_conditions button {max-width:none;}
+ .st-key-investment_page [class*="st-key-personal_item_"] {padding-top:44px!important;}
+ .fc-personal-heading {gap:4px 10px;margin-bottom:20px;}
+ .fc-personal-heading h2 {font-size:19px!important;line-height:29px!important;}
+ .fc-personal-evidence {padding:14px 16px;}
+ .st-key-investment_page [class*="st-key-personal_item_"] .fc-question-box {padding:16px!important;}
+}
+
+
+/* V16 — report input card breathing room and one-shot navigation scroll. */
+.st-key-investment_page .st-key-report_inputs {
+  padding: 20px 24px 28px !important;
+}
+.st-key-report_inputs .fc-stat-strip {
+  margin: 4px 0 0 !important;
+  padding: 0 0 10px !important;
+  align-items: start;
+}
+.st-key-report_inputs .fc-stat-strip small {
+  margin: 0 0 5px !important;
+}
+.st-key-report_inputs .fc-stat-strip strong { margin: 0 !important; }
+/* No visible UI or extra height for the navigation-only iframe. */
+.st-key-scroll_top_bridge {height:0!important;min-height:0!important;margin:0!important;padding:0!important;overflow:hidden!important;}
+.st-key-scroll_top_bridge iframe {height:0!important;min-height:0!important;border:0!important;}
+@media(max-width:700px) {
+  .st-key-investment_page .st-key-report_inputs {padding:16px 16px 22px!important;}
+  .st-key-report_inputs .fc-stat-strip {padding-bottom:6px!important;}
 }
