@@ -764,34 +764,37 @@
   .st-key-diagnosis_documents .fc-question-box { padding: 16px !important; }
 }
 
-/* Loading feedback */
-
+/* Loading feedback — retain the shared masthead, no card. */
+[data-testid="stAppViewContainer"]:has(.fc-loading-page) {
+  background: #fff;
+  color: #172033;
+}
+[data-testid="stAppViewContainer"]:has(.fc-loading-page) .block-container {
+  max-width: 1120px;
+  padding: 24px 32px 40px;
+}
+[data-testid="stAppViewContainer"]:has(.fc-loading-page) .fc-header {
+  color: #123564;
+  padding: 8px 0 12px;
+}
 .fc-loading-page {
-  position: fixed;
-  z-index: 1000;
-  top: 50%;
-  left: 50%;
-  transform: translate(-50%, -50%);
-
-  width: min(460px, calc(100vw - 40px));
-  min-height: 0;
-  padding: 32px 24px;
+  position: static;
+  width: 100%;
+  min-height: max(260px, calc(100dvh - 180px));
+  height: auto;
+  padding: 24px;
   box-sizing: border-box;
-
-  background: #ffffff;
-  border: 1px solid #dce4ed;
-  border-radius: 12px;
-  box-shadow: 0 12px 48px rgba(23, 32, 51, .14);
-
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
   text-align: center;
 }
-
-.fc-loading-ring {
-  width: 36px;
-  height: 36px;
-  margin-bottom: 8px;
+.fc-loading-ring { width: 36px; height: 36px; margin-bottom: 8px; }
+@media(max-width:700px) {
+  [data-testid="stAppViewContainer"]:has(.fc-loading-page) .block-container { padding: 20px 16px 32px; }
+  .fc-loading-page { min-height: max(240px, calc(100dvh - 160px)); padding: 16px; }
 }
-
 
 /* Document findings — grouped layout */
 
@@ -892,4 +895,172 @@
   font-size: 14px;
   line-height: 1.7;
   margin: 6px 0 0 !important;
+}
+
+/* Document layout v2: grouped evidence and comparison cards */
+/* Use a new key prefix to avoid legacy diagnosis_finding_ overrides. */
+.st-key-diagnosis_documents[data-testid="stVerticalBlock"],
+.st-key-diagnosis_documents > [data-testid="stVerticalBlock"] {
+  gap: 16px !important;
+}
+.st-key-diagnosis_documents [class*="st-key-document_card_"] {
+  box-sizing: border-box;
+  background: #fff;
+  border-radius: 8px !important;
+  margin: 0 0 12px !important;
+  min-width: 0;
+}
+.st-key-diagnosis_documents [class*="st-key-document_card_"][data-testid="stVerticalBlock"],
+.st-key-diagnosis_documents [class*="st-key-document_card_"] > [data-testid="stVerticalBlock"] {
+  padding: 20px !important;
+  gap: 14px !important;
+  box-sizing: border-box;
+  min-width: 0;
+}
+.st-key-diagnosis_documents .fc-finding-heading {
+  display: flex;
+  gap: 14px;
+  align-items: flex-start;
+}
+.st-key-diagnosis_documents .fc-finding-heading > div {flex: 1; min-width: 0;}
+.st-key-diagnosis_documents .fc-finding-heading h3 {
+  line-height: 1.6 !important;
+  overflow-wrap: anywhere;
+}
+.st-key-diagnosis_documents [data-testid="stExpanderDetails"] {
+  padding: 18px 20px !important;
+}
+.st-key-diagnosis_documents [data-testid="stExpander"] [data-testid="stVerticalBlock"] {
+  gap: 12px !important;
+}
+.st-key-diagnosis_documents .fc-evidence-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  min-width: 0;
+}
+.st-key-diagnosis_documents .fc-evidence-entry {
+  padding: 14px 0;
+  border-bottom: 1px solid #e2e8f0;
+  min-width: 0;
+}
+.st-key-diagnosis_documents .fc-evidence-entry:first-child {padding-top: 0;}
+.st-key-diagnosis_documents .fc-evidence-entry:last-child {padding-bottom: 0; border-bottom: 0;}
+.st-key-diagnosis_documents .fc-evidence-entry h4 {
+  font-size: 15px !important;
+  font-weight: 650 !important;
+  line-height: 1.6 !important;
+  color: #172033;
+  padding: 0 !important;
+  margin: 0 0 8px !important;
+  overflow-wrap: anywhere;
+}
+.st-key-diagnosis_documents .fc-evidence-entry p {
+  font-size: 14px !important;
+  line-height: 1.8 !important;
+  height: auto !important;
+  margin: 0 !important;
+  color: #475569;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.st-key-diagnosis_documents .fc-document-group-title {margin: 28px 0 10px !important;}
+.st-key-diagnosis_documents .fc-document-notice {margin: 4px 0 20px !important; padding: 20px 24px !important;}
+.st-key-diagnosis_documents .fc-question-box {margin: 10px 0 12px !important;}
+.st-key-diagnosis_documents [class*="st-key-document_card_"] .fc-question-box {
+  margin: 0 !important;
+  background: #f5f7fa;
+  padding: 16px 20px !important;
+}
+@media (max-width: 640px) {
+  .st-key-diagnosis_documents [class*="st-key-document_card_"][data-testid="stVerticalBlock"],
+  .st-key-diagnosis_documents [class*="st-key-document_card_"] > [data-testid="stVerticalBlock"] {
+    padding: 14px !important;
+  }
+  .st-key-diagnosis_documents [data-testid="stExpanderDetails"] {padding: 14px !important;}
+  .st-key-diagnosis_documents .fc-document-notice {padding: 16px !important;}
+}
+
+
+/* Grouped source-data notices */
+/* Source warnings — a single visible panel in the existing report palette. */
+.fc-analysis-notice {
+  padding: 18px 22px;
+  margin: 12px 0 16px;
+  background: #fff8e7;
+  border: 1px solid #ead9af;
+  border-radius: 6px;
+  color: #654a1b;
+}
+.fc-analysis-notice h3 {
+  margin: 0 0 8px !important; padding: 0 !important;
+  font-size: 17px !important; line-height: 1.6 !important; color: #805717;
+}
+.fc-analysis-notice p {
+  margin: 0 !important; font-size: 14px; line-height: 1.75; color: #654a1b;
+}
+.fc-analysis-notice-list { margin: 12px 0 !important; padding-left: 20px !important; }
+.fc-analysis-notice-list li {
+  font-size: 14px; line-height: 1.8; margin: 0 0 8px;
+  color: #654a1b; overflow-wrap: anywhere;
+}
+.fc-analysis-notice-list li:last-child { margin-bottom: 0; }
+.fc-analysis-notice .fc-analysis-notice-foot {
+  border-top: 1px solid #ead9af; padding-top: 10px;
+  font-size: 13px; color: #805717;
+}
+@media(max-width:700px) { .fc-analysis-notice { padding: 14px 16px; } }
+
+
+/* --- document findings refresh --- */
+.fc-document-guide {
+  margin: 16px 0 8px;
+  padding: 20px 24px;
+  border: 1px solid #dbe3ee;
+  border-radius: 12px;
+  background: #f7f9fc;
+}
+
+.fc-document-guide h4 {
+  margin: 0 0 12px;
+  font-size: 17px;
+  font-weight: 800;
+  color: #17325c;
+  letter-spacing: -0.02em;
+}
+
+.fc-document-guide ul {
+  margin: 0;
+  padding-left: 20px;
+}
+
+.fc-document-guide li {
+  margin: 8px 0;
+  color: #334155;
+  line-height: 1.75;
+}
+
+.fc-document-limit-card {
+  margin-top: 10px;
+  padding: 22px 24px;
+  border: 1px solid #dbe3ee;
+  border-radius: 12px;
+  background: #f7f9fc;
+}
+
+.fc-document-limit-card ul {
+  margin: 0;
+  padding-left: 22px;
+}
+
+.fc-document-limit-card li {
+  margin: 10px 0;
+  color: #334155;
+  line-height: 1.8;
+}
+
+.fc-document-limit-card p {
+  margin: 16px 0 0;
+  color: #64748b;
+  line-height: 1.75;
 }

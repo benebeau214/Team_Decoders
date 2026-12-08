@@ -490,6 +490,268 @@ def classify_document_flags(flags):
     return transactions, findings, notices
 
 
+
+# UI document layout v2: grouped evidence and comparison cards
+def _document_evidence(entries):
+    """Render evidence in one HTML block; all document text is escaped."""
+    st.markdown(
+        '<div class="fc-evidence-list">'
+        + ''.join(
+            '<div class="fc-evidence-entry">'
+            f'<h4>{escape(title)}</h4>'
+            f'<p>{escape(body)}</p></div>'
+            for title, body in entries
+        )
+        + '</div>',
+        unsafe_allow_html=True,
+    )
+
+
+def _extract_quoted_party(issue: str) -> str:
+    import re
+    match = re.search(r"'([^']+)'", issue) or re.search(r'"([^"]+)"', issue)
+    return match.group(1).strip() if match else ""
+
+
+def _comparison_group_meta(issue: str, evidence: str = ""):
+    """Return a stable grouping key and user-facing copy for document comparison flags."""
+    if "가 제공된 정보공개서 거래에서 확인되지 않습니다" in issue:
+        return {
+            "kind": "document_comparison",
+            "group_key": "audit_only_party",
+            "category": "문서 비교",
+            "title": "정보공개서에서 확인되지 않은 거래처",
+            "description": (
+                "감사보고서에는 나타나지만 제공된 정보공개서에서는 같은 거래처가 "
+                "확인되지 않았습니다. 문서의 기준 기간, 집계 범위, 기재 방식 차이로 "
+                "생길 수 있으므로 실제로 어떤 거래를 뜻하는지 확인이 필요합니다."
+            ),
+            "questions": [
+                "두 문서가 같은 기준연도와 같은 거래 범위를 설명하고 있나요?",
+                "해당 거래가 가맹점의 상품 공급가격, 물류비, 로열티에 영향을 미치나요?",
+            ],
+        }
+    if "가 감사보고서 거래에서 확인되지 않습니다" in issue:
+        return {
+            "kind": "document_comparison",
+            "group_key": "disclosure_only_party",
+            "category": "문서 비교",
+            "title": "감사보고서에서 확인되지 않은 거래처",
+            "description": (
+                "정보공개서에는 나타나지만 감사보고서에서는 같은 거래처가 "
+                "확인되지 않았습니다. 두 문서의 공시 목적과 집계 단위가 다른지, "
+                "또는 다른 이름으로 기재된 것은 아닌지 확인이 필요합니다."
+            ),
+            "questions": [
+                "같은 거래처가 다른 이름이나 묶음 항목으로 기재된 것은 아닌가요?",
+                "가맹점 비용 구조에 직접 연결되는 거래인지 설명받을 수 있나요?",
+            ],
+        }
+    if "거래의 거래 유형 값" in issue and "다릅니다" in issue:
+        return {
+            "kind": "document_comparison",
+            "group_key": "transaction_type_mismatch",
+            "category": "문서 비교",
+            "title": "공개 문서 간 거래 유형 표기 차이",
+            "description": (
+                "같은 거래의 거래 유형이 두 문서에서 다르게 적혀 있습니다. "
+                "표현 방식의 차이일 수도 있지만, 어떤 비용·공급 관계를 뜻하는지 "
+                "가맹점주 입장에서 이해할 수 있도록 확인하는 편이 좋습니다."
+            ),
+            "questions": [
+                "두 문서가 말하는 거래 유형은 실제로 같은 거래를 뜻하나요?",
+                "이 거래 유형이 가맹점의 공급 조건이나 로열티 구조에 어떤 영향을 주나요?",
+            ],
+        }
+    if "거래의 금액 값" in issue and "다릅니다" in issue:
+        return {
+            "kind": "document_comparison",
+            "group_key": "amount_mismatch",
+            "category": "문서 비교",
+            "title": "공개 문서 간 거래 금액 표기 차이",
+            "description": (
+                "같은 거래의 금액 표기가 두 문서에서 다르게 나타납니다. "
+                "비공개 처리, 단위 차이, 기준 기간 차이 때문일 수 있으므로 "
+                "실제 거래 규모와 공시 기준을 확인해 두는 것이 좋습니다."
+            ),
+            "questions": [
+                "금액 차이가 비공개 처리, 단위 차이, 기간 차이 중 무엇 때문인가요?",
+                "이 거래 규모가 가맹점 공급가격이나 본사 수익구조와 연결되나요?",
+            ],
+        }
+    if "거래의 관계 값" in issue and "다릅니다" in issue:
+        return {
+            "kind": "document_comparison",
+            "group_key": "relationship_mismatch",
+            "category": "문서 비교",
+            "title": "공개 문서 간 특수관계 유형 표기 차이",
+            "description": (
+                "같은 거래 상대방의 관계 표기가 두 문서에서 다릅니다. "
+                "지배기업·종속기업·기타 특수관계자 구분은 거래 구조를 이해하는 데 도움이 되므로 "
+                "공시 기준을 함께 확인하는 편이 좋습니다."
+            ),
+            "questions": [
+                "해당 거래 상대방의 관계 구분이 문서마다 왜 다른가요?",
+                "이 관계가 가맹점 공급 체계나 비용 부담에 영향을 주나요?",
+            ],
+        }
+    return {
+        "kind": "document_comparison",
+        "group_key": f"other::{issue}",
+        "category": "문서 비교",
+        "title": "공개 문서 간 거래 정보 비교",
+        "description": (
+            "감사보고서와 정보공개서의 거래 정보를 비교한 결과, "
+            "추가 설명이 필요한 차이가 확인되었습니다."
+        ),
+        "questions": [
+            "두 문서가 같은 기준과 범위의 거래를 설명하고 있나요?",
+        ],
+    }
+
+
+def group_document_findings(findings):
+    """Group comparison findings by issue type so the UI avoids near-duplicate cards."""
+    result = []
+    comparison_groups = {}
+
+    for flag in findings:
+        issue = str(flag.get("issue") or "")
+        evidence = str(flag.get("evidence") or "")
+        if "감사보고서" in issue and "정보공개서" in issue:
+            meta = _comparison_group_meta(issue, evidence)
+            key = meta["group_key"]
+            if key not in comparison_groups:
+                comparison_groups[key] = {**meta, "items": []}
+                result.append(comparison_groups[key])
+            comparison_groups[key]["items"].append(flag)
+        else:
+            result.append(flag)
+    return result
+
+
+def _comparison_detail(item):
+    """Read current comparison flags into user-facing structured rows."""
+    import ast
+    import re
+
+    issue = str(item.get("issue") or "거래 정보 확인")
+    evidence = str(item.get("evidence") or "")
+    party = _extract_quoted_party(issue)
+    field_labels = {
+        "transaction_type": "거래 유형",
+        "amount": "거래 금액",
+        "relationship": "특수관계 유형",
+        "related_party": "거래 상대방",
+    }
+
+    if "가 제공된 정보공개서 거래에서 확인되지 않습니다" in issue:
+        return {
+            "party": party or "확인 필요",
+            "label": "거래 상대방",
+            "audit": party or "확인됨",
+            "disclosure": "확인되지 않음",
+            "status": "감사보고서에는 있으나 정보공개서에서는 같은 거래처를 찾지 못함",
+        }
+    if "가 감사보고서 거래에서 확인되지 않습니다" in issue:
+        return {
+            "party": party or "확인 필요",
+            "label": "거래 상대방",
+            "audit": "확인되지 않음",
+            "disclosure": party or "확인됨",
+            "status": "정보공개서에는 있으나 감사보고서에서는 같은 거래처를 찾지 못함",
+        }
+
+    details = evidence.split("; 원문 인용:", 1)[0]
+    match = re.fullmatch(r"감사보고서: (\w+)=(.+?); 정보공개서: (\w+)=(.+)", details)
+    if match and match.group(1) == match.group(3):
+        field = match.group(1)
+        try:
+            left, right = ast.literal_eval(match.group(2)), ast.literal_eval(match.group(4))
+        except (ValueError, SyntaxError):
+            left = right = None
+        left_text = str(left).strip() if left is not None else "미기재"
+        right_text = str(right).strip() if right is not None else "미기재"
+        missing = {"", "-", "—", "비공개", "미공개", "미기재", "확인 필요", "None"}
+        if left_text in missing or right_text in missing:
+            status = "한쪽 문서에 값이 없어 직접 비교하기 어려움"
+        elif field == "transaction_type":
+            status = "거래 유형의 표현 또는 분류 기준 차이 확인 필요"
+        elif field == "amount":
+            status = "거래 금액의 단위·기간·비공개 여부 확인 필요"
+        elif field == "relationship":
+            status = "특수관계 구분 기준 확인 필요"
+        else:
+            status = "기재 내용 비교 확인 필요"
+        return {
+            "party": party or "확인 필요",
+            "label": field_labels.get(field, "거래 정보"),
+            "audit": left_text or "미기재",
+            "disclosure": right_text or "미기재",
+            "status": status,
+        }
+
+    return {
+        "party": party or "확인 필요",
+        "label": "확인 사항",
+        "audit": "자료 확인 필요",
+        "disclosure": "자료 확인 필요",
+        "status": issue,
+    }
+
+
+def show_document_comparison(group, index):
+    items = group["items"]
+    title = group.get("title") or "공개 문서 간 거래 정보 비교"
+    description = group.get("description") or "추가 확인이 필요한 거래 정보 차이를 정리했습니다."
+    parties = []
+    rows = []
+    qs = list(group.get("questions") or [])
+
+    for item in items:
+        record = _comparison_detail(item)
+        parties.append(record["party"])
+        rows.append({
+            "거래 상대방": record["party"],
+            "비교 항목": record["label"],
+            "감사보고서": record["audit"],
+            "정보공개서": record["disclosure"],
+            "확인 사항": record["status"],
+        })
+        if isinstance(item.get("questions"), list):
+            qs.extend(q for q in item["questions"] if isinstance(q, str) and q.strip())
+
+    parties = list(dict.fromkeys(p for p in parties if p and p != "확인 필요"))
+    if parties:
+        description += "\n\n대상 거래처: " + ", ".join(parties)
+
+    with st.container(key=f"document_card_{index}", border=True):
+        st.markdown(
+            '<div class="fc-finding-heading">'
+            f'<span class="fc-finding-number">{index:02d}</span>'
+            '<div><span class="fc-finding-category">문서 비교</span>'
+            f'<h3>{escape(title)}</h3></div></div>',
+            unsafe_allow_html=True,
+        )
+        plain(description)
+        render_report_table(pd.DataFrame(rows).drop_duplicates())
+        st.caption("자동 비교 결과이며 실제 거래의 불일치, 위법성 또는 기업 위험을 확정하지 않습니다.")
+        if qs:
+            questions(list(dict.fromkeys(qs)))
+        with st.expander("분석 근거 및 문서 원문"):
+            _document_evidence([
+                (
+                    str(item.get("issue") or "거래 정보 확인"),
+                    "\n".join(
+                        dict.fromkeys(
+                            str(v) for v in (item.get("evidence"), item.get("quote")) if v
+                        )
+                    ),
+                )
+                for item in items
+            ])
+
+
 def show_related_party_transactions(flags):
     if not flags:
         return
@@ -501,58 +763,59 @@ def show_related_party_transactions(flags):
     )
 
     plain(
-        "본사와 관계회사 간에 확인된 거래입니다. "
-        "거래 자체가 재무상 위험이나 불공정 거래를 "
-        "의미하지는 않습니다. 가맹점의 상품 공급 조건이나 "
-        "비용 부담과 관련되는지 확인할 수 있습니다."
+        "이 표는 공개 문서에서 확인된 본사와 관계회사 간 거래를 먼저 정리한 것입니다. "
+        "거래가 있다는 사실만으로 재무상 위험이나 불공정 거래를 뜻하지는 않습니다. "
+        "다만 이런 거래가 원재료 공급, 필수품목 구매, 물류, 로열티 정산과 연결되면 "
+        "가맹점의 비용 부담이나 운영 조건에 영향을 줄 수 있어 내용을 확인해 볼 필요가 있습니다. "
+        "아래 '주요 확인 사항'은 이 거래 정보 중 문서끼리 차이가 있거나 추가 설명이 필요한 부분을 따로 정리한 영역입니다."
     )
 
     rows = []
-
     for flag in flags:
         issue = str(flag.get("issue") or "")
         party = issue.partition(":")[2].strip()
         evidence = str(flag.get("evidence") or "")
-
         details, _, _ = evidence.partition("; 원문:")
         parts = details.split(" · ", 2)
-
         if len(parts) == 3:
             relationship, transaction_type, amount = parts
         else:
             relationship = transaction_type = amount = ""
-
+        amount_text = amount.strip() or "확인 필요"
+        if amount_text == "확인 필요":
+            amount_text = "-"
         rows.append({
             "거래 상대방": party or "확인 필요",
             "관계": relationship.strip() or "확인 필요",
             "거래 유형": transaction_type.strip() or "확인 필요",
-            "금액(원문 표기)": amount.strip() or "확인 필요",
+            "금액(원문 표기)": amount_text,
         })
 
     render_report_table(pd.DataFrame(rows))
-
     st.caption(
-        "추출된 금액은 문서 원문의 표기를 사용합니다. "
-        "정확한 금액 단위와 거래 기간은 원문에서 확인해 주세요."
+        "추출된 금액은 문서 원문의 표기를 사용합니다. 정확한 금액 단위와 거래 기간은 원문에서 확인해 주세요."
+    )
+
+    st.markdown(
+        '<div class="fc-document-guide">'
+        '<h4>왜 확인하나요?</h4>'
+        '<ul>'
+        '<li>본사와 관계회사 간 거래가 가맹점의 공급가격, 필수품목 구매처, 물류비, 로열티 산정과 연결될 수 있습니다.</li>'
+        '<li>가맹점주 입장에서는 거래 자체보다, 그 결과로 비용 부담이나 운영 조건이 달라지는지 확인하는 것이 중요합니다.</li>'
+        '<li>따라서 본사에 거래의 내용과 가맹점 적용 여부를 함께 설명받아 두는 편이 좋습니다.</li>'
+        '</ul></div>',
+        unsafe_allow_html=True,
     )
 
     with st.expander("거래 분석 근거 및 문서 원문"):
+        entries = []
         for flag in flags:
-            st.markdown(
-                f"**{escape(flag.get('issue') or '')}**"
-            )
-            plain(
-                flag.get("quote")
-                or flag.get("evidence")
-                or "자료 확인 필요"
-            )
-
-    questions([
-        "관계회사와의 거래 중 가맹점의 상품 공급가격이나 "
-        "로열티에 영향을 미치는 거래가 있나요?",
-        "가맹점에 적용되는 필수품목의 구매 및 가격 "
-        "산정 기준은 무엇인가요?",
-    ])
+            party = str(flag.get("issue") or "").partition(":")[2].strip()
+            evidence = str(flag.get("evidence") or "")
+            _, separator, original = evidence.partition("; 원문:")
+            quote = (flag.get("quote") or (original.strip() if separator else evidence) or "자료 확인 필요")
+            entries.append((party or "거래 상대방 확인 필요", str(quote)))
+        _document_evidence(entries)
 
 
 def show_document_finding(flag, index):
@@ -582,7 +845,7 @@ def show_document_finding(flag, index):
 
     elif "감사보고서" in issue and "정보공개서" in issue:
         category = "문서 비교"
-        title = "공개 문서 간 거래 정보 비교"
+        title = issue
 
         description = (
             "감사보고서와 정보공개서에서 거래 정보가 "
@@ -603,7 +866,7 @@ def show_document_finding(flag, index):
         description = explanation or evidence or "자료 확인 필요"
 
     with st.container(
-        key=f"diagnosis_finding_{index}",
+        key=f"document_card_{index}",
         border=True,
     ):
         st.markdown(
@@ -624,21 +887,14 @@ def show_document_finding(flag, index):
 
         if evidence or quote:
             with st.expander("분석 근거 및 문서 원문"):
+                entries = []
                 if category == "문서 비교":
-                    # 원래 판정 문구를 보존하되 실제 불일치로
-                    # 확정된 것은 아니라는 점을 안내한다.
-                    st.caption(
-                        "자동 비교 결과이며 실제 거래의 불일치나 "
-                        "법적 문제를 확정하는 것은 아닙니다."
-                    )
-                    plain(issue)
-
-                if evidence and evidence != description:
-                    plain(evidence)
-
-                if quote:
-                    st.markdown("**원문 인용**")
-                    plain(quote)
+                    entries.append(("자동 비교 결과", issue))
+                if evidence:
+                    entries.append(("분석 근거", evidence))
+                if quote and quote != evidence:
+                    entries.append(("원문 인용", quote))
+                _document_evidence(entries)
 
 
 def show_document_notices(notices):
@@ -650,58 +906,61 @@ def show_document_notices(notices):
 
         if issue.startswith("특수관계자 거래 추출 부분 실패"):
             messages.append(
-                "특수관계자 거래 중 일부 추출 결과의 "
-                "원문 근거를 확인하지 못했습니다. "
+                "특수관계자 거래 중 일부 추출 결과의 원문 근거를 확인하지 못했습니다. "
                 + evidence
             )
-
         elif "추출 결과 없음" in issue:
             messages.append(
-                f"{issue}. 확인된 항목이 없다는 것이 "
-                "문서 전체에 문제가 없음을 의미하지는 않습니다."
+                f"{issue}. 확인된 항목이 없다는 것이 문서 전체에 문제가 없음을 의미하지는 않습니다."
             )
-
         elif "자료 누락" in issue or "원문 없음" in issue:
             messages.append(
                 f"{issue}. 관련 문서 분석을 수행하지 못했습니다."
             )
-
-        elif issue.startswith(
-            "원문 근거가 확인되지 않아 제외된 추출 결과"
-        ):
+        elif issue.startswith("원문 근거가 확인되지 않아 제외된 추출 결과"):
             messages.append(
-                "원문 근거를 확인하지 못한 일부 계약 조항 "
-                "추출 결과를 분석 대상에서 제외했습니다."
+                "원문 근거를 확인하지 못한 일부 계약 조항 추출 결과를 분석 대상에서 제외했습니다."
             )
-
         else:
             label = issue.split(" (")[0]
             messages.append(
-                f"{label}: 자동 분석 또는 검증을 완료하지 "
-                "못했습니다. 관련 원문을 확인해 주세요."
+                f"{label}: 자동 분석 또는 검증을 완료하지 못했습니다. 관련 원문을 확인해 주세요."
             )
 
     messages = list(dict.fromkeys(messages))
-
     if not messages:
         return
 
     st.markdown(
-        '<h3 class="fc-document-group-title">'
-        '문서 분석의 한계</h3>',
+        '<h3 class="fc-document-group-title">문서 분석의 한계</h3>',
+        unsafe_allow_html=True,
+    )
+    st.markdown(
+        '<div class="fc-document-limit-card">'
+        '<ul>'
+        + "".join(f"<li>{escape(message)}</li>" for message in messages)
+        + '</ul>'
+        '<p>이는 서비스의 분석 범위에 관한 안내이며, 기업의 재무상 위험을 의미하지 않습니다.</p>'
+        '</div>',
         unsafe_allow_html=True,
     )
 
+
+def show_analysis_warnings(warnings) -> None:
+    """Display all source and reference-year notices in one warning panel."""
+    messages = list(dict.fromkeys(
+        str(w).strip() for w in warnings if w is not None and str(w).strip()
+    ))
+    if not messages:
+        return
     st.markdown(
-        '<div class="fc-document-notice">'
-        '<ul>'
-        + "".join(
-            f"<li>{escape(message)}</li>"
-            for message in messages
-        )
+        '<div class="fc-analysis-notice" role="note">'
+        f'<h3>분석 자료 확인 사항 ({len(messages)}건)</h3>'
+        '<p>분석에 사용된 자료 및 비교 기준에 관한 주의사항입니다.</p>'
+        '<ul class="fc-analysis-notice-list">'
+        + ''.join(f'<li>{escape(message)}</li>' for message in messages)
         + '</ul>'
-        '<p>이는 서비스의 분석 범위에 관한 안내이며, '
-        '기업의 재무상 위험을 의미하지 않습니다.</p>'
+        '<p class="fc-analysis-notice-foot">기업 자체의 위험 판정과는 구분하여 확인해 주세요.</p>'
         '</div>',
         unsafe_allow_html=True,
     )
@@ -722,11 +981,11 @@ def show_diagnosis(diagnosis: dict, available: dict) -> None:
         st.markdown(f'<div id="diagnosis-summary" class="fc-report-summary fc-summary-grid"><div><h3>종합 검토 필요도</h3><span class="fc-level {tone}">{escape(label)}</span></div><div><h3>핵심 확인 사항</h3>' + ''.join(f'<p>{escape(r)}</p>' for r in (reasons or [diagnosis.get("overall_reason") or "종합 판정의 세부 근거를 확인해 주세요."])) + '</div></div>', unsafe_allow_html=True)
         priority = diagnosis.get("review_priority") or {}
         st.caption(priority.get("notice") or "검토 필요도는 프로젝트 내부 참고 기준이며 공식 신용등급이 아닙니다.")
-    if priority.get("data_check_needed") is True:
-        st.warning("일부 재무 지표 또는 업종 비교 자료는 추가 확인이 필요합니다. 확인된 검토 필요도와 별개로 자료를 확인해 주세요.")
     warnings = list(dict.fromkeys([*diagnosis.get("warnings", []), *diagnosis.get("freshness", [])]))
-    for warning in warnings:
-        st.warning(str(warning))
+    notices = list(warnings)
+    if priority.get("data_check_needed") is True:
+        notices.insert(0, "일부 재무 지표 또는 업종 비교 자료는 추가 확인이 필요합니다. 확인된 검토 필요도와 별개로 자료를 확인해 주세요.")
+    show_analysis_warnings(notices)
     # Route the new pipeline's duplicated metadata flags to their existing
     # report sections. Keep every original flag in the backend result for LLM.
     contract_flags, document_flags = [], []
@@ -795,8 +1054,11 @@ def show_diagnosis(diagnosis: dict, available: dict) -> None:
         )
 
         if findings:
-            for i, flag in enumerate(findings, 1):
-                show_document_finding(flag, i)
+            for i, flag in enumerate(group_document_findings(findings), 1):
+                if flag.get("kind") == "document_comparison":
+                    show_document_comparison(flag, i)
+                else:
+                    show_document_finding(flag, i)
         else:
             st.info(
                 "별도로 확인된 검토 항목이 없습니다. "
@@ -1065,11 +1327,10 @@ def investment_page(backend, tables, diagnosis, available):
         # Keep the backend's freshness warnings visible in both investment
         # subviews, since users can enter without reading the full diagnosis.
         if diagnosis:
-            for warning in dict.fromkeys(diagnosis.get("freshness", [])):
-                st.warning(str(warning))
+            warnings = list(diagnosis.get("freshness", []))
             if ss["investment_view"] == "report":
-                for warning in dict.fromkeys((diagnosis.get("benchmark") or {}).get("warnings", [])):
-                    st.warning(str(warning))
+                warnings.extend((diagnosis.get("benchmark") or {}).get("warnings", []))
+            show_analysis_warnings(warnings)
         if ss["investment_view"] == "report":
             if ss["simulation_result"] is None:
                 st.info("먼저 투자 조건을 입력하고 시뮬레이션을 완료해 주세요.")
@@ -1164,16 +1425,14 @@ def main() -> None:
             backend.tables = ss["tables"]
             backend.benchmarks = ss.get("benchmark_tables")
             if prepare:
-                with st.spinner("창업비용과 지역별 매출 자료를 불러오는 중입니다."):
-                    state_ops.ensure_simulation_data(
-                        ss, backend.prepare_simulation
-                    )
+                state_ops.ensure_simulation_data(
+                    ss, backend.prepare_simulation
+                )
 
             if diagnose:
-                with st.spinner("본사 재무자료와 공개 문서를 분석하는 중입니다."):
-                    state_ops.ensure_diagnosis(
-                        ss, backend.diagnosis
-                    )
+                state_ops.ensure_diagnosis(
+                    ss, backend.diagnosis
+                )
     with page.container():
         tables = load_data(backend)
         if tables is not None:
