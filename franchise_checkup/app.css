@@ -593,7 +593,7 @@
 .fc-loading-ring {width:32px;height:32px;box-sizing:border-box;border:3px solid #e2e8f0;border-top-color:#123564;border-radius:50%;animation:fc-loading-spin .85s linear infinite;}
 @keyframes fc-loading-spin {to {transform:rotate(360deg);}}
 @media(prefers-reduced-motion:reduce) {.fc-loading-ring {animation:none;}}
-.fc-report-copy .fc-rule-note {color:#475569;font-size:14px;line-height:1.75;margin:0 0 14px;}
+
 .fc-contract-note {color:#64748b;font-size:14px;line-height:1.8;padding:6px 0 2px;}
 .fc-contract-note p {margin:0 0 5px;}
 .st-key-diagnosis_documents [data-testid="stExpander"] [data-testid="stExpanderDetails"] {padding:14px 18px!important;}
@@ -604,3 +604,162 @@
 .fc-document-evidence b {display:block;color:#172033;margin-bottom:4px;}
 .fc-document-evidence span {display:block;}
 .fc-document-evidence .fc-document-muted {color:#64748b;}
+
+/* V20: scoped financial diagnosis typography and spacing. */
+.st-key-diagnosis_page .st-key-diagnosis_summary_group {
+  margin-top: 14px;
+}
+.st-key-diagnosis_summary_group > [data-testid="stVerticalBlock"],
+.st-key-diagnosis_summary_group[data-testid="stVerticalBlock"] {
+  gap: 10px !important;
+}
+.st-key-diagnosis_summary_group #diagnosis-summary {
+  margin-bottom: 10px;
+}
+.st-key-diagnosis_summary_group [data-testid="stCaptionContainer"] p {
+  margin: 0 !important;
+  font-size: 13px;
+  line-height: 21px;
+  color: #64748b;
+}
+.st-key-diagnosis_financial .fc-report-metric h3,
+.st-key-diagnosis_financial .fc-report-copy h4 {
+  font-size: 17px !important;
+  line-height: 26px !important;
+  font-weight: 700;
+}
+.st-key-diagnosis_financial .fc-report-metric .fc-value {
+  margin: 10px 0 5px;
+}
+.st-key-diagnosis_financial .fc-report-metric .fc-metric-level {
+  font-size: 14px !important;
+  line-height: 24px !important;
+  margin: 0 !important;
+}
+.st-key-diagnosis_financial .fc-metric-comparisons {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 12px;
+}
+.st-key-diagnosis_financial .fc-metric-comparisons .fc-fact {
+  font-size: 13px !important;
+  line-height: 20px !important;
+  color: #475569;
+  margin: 0 !important;
+}
+.st-key-diagnosis_financial .fc-report-copy > p,
+.st-key-diagnosis_financial .fc-report-copy .fc-metric-note,
+.st-key-diagnosis_financial .fc-review-tip p {
+  font-size: 15px !important;
+  line-height: 26px !important;
+  color: #334155;
+}
+.st-key-diagnosis_financial .fc-report-copy .fc-metric-note {
+  margin: 0 0 12px !important;
+}
+.st-key-diagnosis_financial .fc-report-copy .fc-metric-note b {
+  font-size: inherit;
+  line-height: inherit;
+  color: inherit;
+  font-weight: 700;
+}
+.st-key-diagnosis_financial .fc-review-tip > b {
+  font-size: 16px;
+  line-height: 25px;
+}
+/* Keep the native expander and its actual dynamic tables. Give it a single
+   outline and space from the preceding metric's divider. */
+.st-key-diagnosis_financial .st-key-benchmark_guide {
+  margin-top: 12px !important;
+  margin-bottom: 8px !important;
+}
+.st-key-benchmark_guide [data-testid="stExpander"] {
+  border: 0 !important;
+  box-shadow: none !important;
+}
+.st-key-diagnosis_page .st-key-benchmark_guide [data-testid="stExpander"] details {
+  border: 1px solid #dce4ed !important;
+  border-radius: 7px !important;
+  box-shadow: none !important;
+  overflow: hidden;
+}
+.st-key-benchmark_guide [data-testid="stExpander"] summary {
+  border: 0 !important;
+  box-shadow: none !important;
+  background: #fff !important;
+  padding: 12px 16px !important;
+}
+.st-key-diagnosis_page .st-key-benchmark_guide [data-testid="stExpander"] summary p {
+  font-size: 14px !important;
+  line-height: 22px !important;
+  margin: 0 !important;
+}
+.st-key-benchmark_guide [data-testid="stExpander"] details[open] > summary {
+  border-bottom: 1px solid #dce4ed !important;
+}
+.st-key-benchmark_guide [data-testid="stExpanderDetails"] {
+  border: 0 !important;
+  padding: 16px 18px !important;
+}
+
+/* V21 — consistent section numbering and compact document warning spacing. */
+.fc-diagnosis-heading > span,
+.fc-personal-heading .fc-personal-number {
+  font-size: 17px !important;
+  line-height: 30px !important;
+  font-weight: 750;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+.fc-section .fc-number { font-size: 16px; }
+.fc-report-toc a > span:first-child {
+  font-size: 15px !important;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Warning-only findings do not need the margins of full document cards. */
+.st-key-diagnosis_documents > [data-testid="stVerticalBlock"],
+.st-key-diagnosis_documents[data-testid="stVerticalBlock"] {
+  gap: 10px !important;
+}
+.st-key-diagnosis_documents .fc-diagnosis-heading {
+  margin-bottom: 16px !important;
+}
+.st-key-diagnosis_documents [class*="st-key-diagnosis_finding_"]:has([data-testid="stAlert"]) {
+  margin: 0 !important;
+  padding: 0 !important;
+}
+.st-key-diagnosis_documents [class*="st-key-diagnosis_finding_"]:has([data-testid="stAlert"]) > [data-testid="stVerticalBlock"] {
+  padding: 0 !important;
+  gap: 0 !important;
+}
+.st-key-diagnosis_documents [class*="st-key-diagnosis_finding_"] [data-testid="stAlert"] {
+  margin: 0 !important;
+}
+.st-key-diagnosis_documents [data-testid="stAlert"] p {
+  margin: 0 !important;
+  font-size: 14px !important;
+  line-height: 24px !important;
+}
+/* Separate the common checklist from the warning group without a large gap. */
+.st-key-diagnosis_documents .fc-question-box {
+  margin-top: 8px !important;
+  padding: 18px 22px !important;
+}
+.st-key-diagnosis_documents .fc-question-box h3 {
+  margin: 0 0 10px !important;
+}
+.st-key-diagnosis_documents .fc-question-box li {
+  margin-bottom: 7px !important;
+  line-height: 25px !important;
+}
+.st-key-diagnosis_documents .fc-question-box li:last-child {
+  margin-bottom: 0 !important;
+}
+@media(max-width:700px) {
+  .fc-diagnosis-heading > span,
+  .fc-personal-heading .fc-personal-number { font-size: 16px !important; }
+  .st-key-diagnosis_documents .fc-question-box { padding: 16px !important; }
+}

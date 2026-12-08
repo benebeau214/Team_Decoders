@@ -326,11 +326,13 @@ def signal_html(signal: dict, year) -> str:
         explanation = f"매출 100원당 약 {abs(number):,.2f}원의 {'영업손실' if number < 0 else '영업이익'}이 발생했다는 뜻입니다. " + explanation
     comp = ""
     if str(bench.get("reference_year")) == str(year) and bench.get("mapping_status") in ("confirmed", "provisional"):
-        for label, val in [("업종 종합값", bench.get("aggregate", bench.get("value") if bench.get("statistic") == "aggregate" else None)), ("업종 중위수", bench.get("median", bench.get("value") if bench.get("statistic") == "median" else None))]:
+        for comparison_label, val in [("업종 종합값", bench.get("aggregate", bench.get("value") if bench.get("statistic") == "aggregate" else None)), ("업종 중위수", bench.get("median", bench.get("value") if bench.get("statistic") == "median" else None))]:
             if finite(val) is not None:
-                comp += f'<p class="fc-fact">{label} <b>{escape(format_percent(val, 2))}</b></p>'
+                comp += f'<p class="fc-fact">{comparison_label} <b>{escape(format_percent(val, 2))}</b></p>'
     if item != "자본잠식" and signal.get("level") != "해당 없음" and not benchmark_available(bench, year):
         comp += '<p class="fc-fact">판정용 비교 기준 확인 필요</p>'
+    if comp:
+        comp = f'<div class="fc-metric-comparisons">{comp}</div>'
     rule_notes = {
         "부채비율": "동일 연도 업종 종합값 이하이면 낮음, 초과하면 보통으로 분류합니다. 상대 비교만으로 높음을 부여하지 않습니다.",
         "영업이익률": "영업손실이면 높음, 비적자이면 동일 연도 업종 종합값 이상은 낮음, 미만은 보통으로 분류합니다.",
@@ -343,8 +345,8 @@ def signal_html(signal: dict, year) -> str:
         rule = "계산 대상이 아닌 지표는 별도로 표시하며, 자본 상태를 함께 확인합니다."
     elif signal.get("level") in ("자료 확인 필요", "판정 불가", "확인 필요"):
         rule += " 필요한 자료가 없으면 임의로 등급을 부여하지 않습니다."
-    rule_html = f'<p class="fc-rule-note"><b>적용 기준:</b> {escape(rule)}</p>' if rule else ""
-    return f'<article class="fc-report-metric"><div><h3>{escape(item)}</h3><div class="fc-value">{escape(value)}</div><p>검토 필요도 <span class="fc-level {tone}">{escape(level)}</span></p>{comp}</div><div class="fc-report-copy"><h4>{escape(meaning)}</h4><p>{escape(explanation)}</p><p><b>판정 근거:</b> {escape(signal.get("reason") or "자료 확인 필요")}</p>{rule_html}<div class="fc-review-tip"><b>가맹점주라면 무엇을 확인해야 할까요?</b><p>{escape(tip)}</p></div></div></article>'
+    rule_html = f'<p class="fc-metric-note"><b>적용 기준:</b> {escape(rule)}</p>' if rule else ""
+    return f'<article class="fc-report-metric"><div><h3>{escape(item)}</h3><div class="fc-value">{escape(value)}</div><p class="fc-metric-level">검토 필요도 <span class="fc-level {tone}">{escape(level)}</span></p>{comp}</div><div class="fc-report-copy"><h4>{escape(meaning)}</h4><p>{escape(explanation)}</p><p class="fc-metric-note"><b>판정 근거:</b> {escape(signal.get("reason") or "자료 확인 필요")}</p>{rule_html}<div class="fc-review-tip"><b>가맹점주라면 무엇을 확인해야 할까요?</b><p>{escape(tip)}</p></div></div></article>'
 
 
 def show_signal(signal: dict, year) -> None:
@@ -449,9 +451,10 @@ def show_diagnosis(diagnosis: dict, available: dict) -> None:
     level = diagnosis.get("overall_level") or diagnosis.get("overall_review_priority") or "자료 확인 필요"
     tone, label = LEVELS.get(str(level), ("unknown", "자료 확인 필요"))
     reasons = [f'{x.get("item")} · {x.get("reason") or "근거 확인 필요"}' for x in signals.values() if x.get("item") in ("부채비율", "영업이익률", "자본잠식") and x.get("level") in ("보통", "높음")]
-    st.markdown(f'<div id="diagnosis-summary" class="fc-report-summary fc-summary-grid"><div><h3>종합 검토 필요도</h3><span class="fc-level {tone}">{escape(label)}</span></div><div><h3>핵심 확인 사항</h3>' + ''.join(f'<p>{escape(r)}</p>' for r in (reasons or [diagnosis.get("overall_reason") or "종합 판정의 세부 근거를 확인해 주세요."])) + '</div></div>', unsafe_allow_html=True)
-    priority = diagnosis.get("review_priority") or {}
-    st.caption(priority.get("notice") or "검토 필요도는 프로젝트 내부 참고 기준이며 공식 신용등급이 아닙니다.")
+    with st.container(key="diagnosis_summary_group"):
+        st.markdown(f'<div id="diagnosis-summary" class="fc-report-summary fc-summary-grid"><div><h3>종합 검토 필요도</h3><span class="fc-level {tone}">{escape(label)}</span></div><div><h3>핵심 확인 사항</h3>' + ''.join(f'<p>{escape(r)}</p>' for r in (reasons or [diagnosis.get("overall_reason") or "종합 판정의 세부 근거를 확인해 주세요."])) + '</div></div>', unsafe_allow_html=True)
+        priority = diagnosis.get("review_priority") or {}
+        st.caption(priority.get("notice") or "검토 필요도는 프로젝트 내부 참고 기준이며 공식 신용등급이 아닙니다.")
     if priority.get("data_check_needed") is True:
         st.warning("일부 재무 지표 또는 업종 비교 자료는 추가 확인이 필요합니다. 확인된 검토 필요도와 별개로 자료를 확인해 주세요.")
     warnings = list(dict.fromkeys([*diagnosis.get("warnings", []), *diagnosis.get("freshness", [])]))
@@ -474,21 +477,22 @@ def show_diagnosis(diagnosis: dict, available: dict) -> None:
         diagnosis_heading("01", "본사의 재무 상태", "지표의 의미, 실제 수치, 비교 기준과 확인 사항을 살펴봅니다.", target="financials")
         for item in ("부채비율", "자본잠식", "영업이익률"):
             show_signal(signals.get(item, {"item": item}), year)
-        with st.expander("비교 업종과 검토 필요도는 어떻게 정하나요?"):
-            st.markdown('<h4 class="fc-detail-heading">비교 업종 선정</h4>', unsafe_allow_html=True)
-            plain("가맹본부의 실제 사업과 수익구조를 바탕으로 비교 업종을 선정합니다. 프로젝트 자체 매핑이며 한국은행의 공식 개별 법인 분류가 아닙니다.")
-            benches, common, different = benchmark_details(signals, year)
-            mapping_fields = {"적용 업종", "업종 코드", "매핑 상태", "적용 업종 기준연도", "업종 매핑 기준연도"}
-            detail_rows([(k,v) for k,v in common if k in mapping_fields])
-            mapping_diff = [row for row in different if row[0] in mapping_fields]
-            if mapping_diff:
-                render_report_table(pd.DataFrame(mapping_diff, columns=["항목", "부채비율", "영업이익률"]))
-            st.markdown('<h4 class="fc-detail-heading">업종 종합값과 중위수</h4>', unsafe_allow_html=True)
-            detail_rows([("종합값", "업종의 재무제표 합산값으로 계산한 비율입니다. 검토 필요도 판정에 사용합니다."), ("중위수", "개별 기업의 재무비율을 순서대로 나열했을 때 가운데에 해당하는 값입니다. 비교용 참고값입니다.")])
-            st.markdown('<h4 class="fc-detail-heading">검토 필요도 판정 기준</h4>', unsafe_allow_html=True)
-            render_report_table(pd.DataFrame([['부채비율','종합값 이하','종합값 초과','—'],['자본잠식','잠식 없음','—','부분·완전잠식'],['영업이익률','비적자 및 종합값 이상','비적자 및 종합값 미만','영업손실']], columns=['지표','낮음','보통','높음']))
-            plain("종합 검토 필요도는 개별 재무 지표의 판정을 종합합니다. 일부 자료가 없더라도 확인된 높음·보통 판정을 유지하며, 자료가 부족하면 낮음으로 추정하지 않습니다. 계약 해지·종료 비율은 판정에서 제외합니다.")
-            st.markdown('<p class="fc-source-hint">상세 자료명과 출처는 <a href="#sources">04. 자료 출처와 분석 범위</a>에서 확인하세요.</p>', unsafe_allow_html=True)
+        with st.container(key="benchmark_guide"):
+            with st.expander("비교 업종과 검토 필요도는 어떻게 정하나요?"):
+                st.markdown('<h4 class="fc-detail-heading">비교 업종 선정</h4>', unsafe_allow_html=True)
+                plain("가맹본부의 실제 사업과 수익구조를 바탕으로 비교 업종을 선정합니다. 프로젝트 자체 매핑이며 한국은행의 공식 개별 법인 분류가 아닙니다.")
+                benches, common, different = benchmark_details(signals, year)
+                mapping_fields = {"적용 업종", "업종 코드", "매핑 상태", "적용 업종 기준연도", "업종 매핑 기준연도"}
+                detail_rows([(k,v) for k,v in common if k in mapping_fields])
+                mapping_diff = [row for row in different if row[0] in mapping_fields]
+                if mapping_diff:
+                    render_report_table(pd.DataFrame(mapping_diff, columns=["항목", "부채비율", "영업이익률"]))
+                st.markdown('<h4 class="fc-detail-heading">업종 종합값과 중위수</h4>', unsafe_allow_html=True)
+                detail_rows([("종합값", "업종의 재무제표 합산값으로 계산한 비율입니다. 검토 필요도 판정에 사용합니다."), ("중위수", "개별 기업의 재무비율을 순서대로 나열했을 때 가운데에 해당하는 값입니다. 비교용 참고값입니다.")])
+                st.markdown('<h4 class="fc-detail-heading">검토 필요도 판정 기준</h4>', unsafe_allow_html=True)
+                render_report_table(pd.DataFrame([['부채비율','종합값 이하','종합값 초과','—'],['자본잠식','잠식 없음','—','부분·완전잠식'],['영업이익률','비적자 및 종합값 이상','비적자 및 종합값 미만','영업손실']], columns=['지표','낮음','보통','높음']))
+                plain("종합 검토 필요도는 개별 재무 지표의 판정을 종합합니다. 일부 자료가 없더라도 확인된 높음·보통 판정을 유지하며, 자료가 부족하면 낮음으로 추정하지 않습니다. 계약 해지·종료 비율은 판정에서 제외합니다.")
+                st.markdown('<p class="fc-source-hint">상세 자료명과 출처는 <a href="#sources">04. 자료 출처와 분석 범위</a>에서 확인하세요.</p>', unsafe_allow_html=True)
     with st.container(key="diagnosis_contract"):
         diagnosis_heading("02", "가맹점 계약 현황", "계약 해지 및 종료 현황을 사실값으로 확인합니다.", target="contracts")
         term = signals.get("계약 해지·종료 비율") or signals.get("계약 해지율") or {}
