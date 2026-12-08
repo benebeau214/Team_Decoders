@@ -266,11 +266,39 @@ def write_report(
         return _fallback_report(user_type, str(error))
 
 
-REPORT_CATEGORIES = ("재무", "계약", "문서")
+REPORT_CATEGORIES = ("재무", "투자", "계약", "문서")
 FALLBACK_REPORT_HEADLINE = "AI 응답을 사용할 수 없어 계산 결과와 확인 사항을 표시합니다."
 _MISSING_SIMULATION_HEADLINE = "투자 회수 기간을 산출하지 못해 확인 사항을 표시합니다."
 _PAYBACK_STATUSES = {"recoverable", "long_term", "unrecoverable"}
+_REPORT_REVIEW_LEVELS = {"주의", "위험", "확인 필요", "보통", "높음", "자료 확인 필요"}
 _REPORT_NUMBER = re.compile(r"[-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?")
+
+
+def _report_json_object(properties: dict) -> dict:
+    return {
+        "type": "object",
+        "properties": properties,
+        "required": list(properties),
+        "additionalProperties": False,
+    }
+
+
+_REPORT_TEXT = {"type": "string"}
+_REPORT_TEXT_LIST = {"type": "array", "items": _REPORT_TEXT}
+PERSONAL_REPORT_SCHEMA = _report_json_object({
+    "summary": _report_json_object({
+        "headline": _REPORT_TEXT,
+        "common_risks": _REPORT_TEXT_LIST,
+    }),
+    "review_items": {"type": "array", "items": _report_json_object({
+        "category": {"type": "string", "enum": list(REPORT_CATEGORIES)},
+        "factor": _REPORT_TEXT,
+        "impact": _REPORT_TEXT,
+        "evidence": _REPORT_TEXT,
+        "questions": {**_REPORT_TEXT_LIST, "minItems": 1},
+    })},
+    "disclaimer": {"type": "string", "const": DISCLAIMER},
+})
 
 
 def _report_numbers(text: str) -> set[Decimal]:
@@ -294,8 +322,8 @@ def _rule_based_personal_report(data: dict, headline: str) -> dict:
         if data["monthly_interest"] is not None:
             loan_evidence += f", 계산된 월 이자 약 {display['monthly_interest']}만 원"
         review_items.append({
-            "category": "재무",
-            "factor": "대출 상환 부담",
+            "category": "투자",
+            "factor": "내 대출 조건에서 상환 부담은 어떻게 확인하나요?",
             "impact": "상환 일정에 따라 운영에 쓸 수 있는 자금이 줄어들 수 있습니다.",
             "evidence": loan_evidence,
             "questions": ["거치 기간과 원리금 상환 일정은 어떻게 되나요?"],
@@ -307,8 +335,8 @@ def _rule_based_personal_report(data: dict, headline: str) -> dict:
         if data["total_investment"] is not None:
             investment_evidence += f", 계산된 총투자금 {display['total_investment']}만 원"
         review_items.append({
-            "category": "재무",
-            "factor": "초기 투자 부담",
+            "category": "투자",
+            "factor": "내 보증금과 권리금의 반환 조건은 무엇인가요?",
             "impact": "보증금과 권리금의 반환 조건에 따라 필요한 초기 자금이 달라집니다.",
             "evidence": investment_evidence,
             "questions": ["보증금의 반환 조건과 권리금 회수 가능성은 어떻게 확인하나요?"],
@@ -320,15 +348,26 @@ def _rule_based_personal_report(data: dict, headline: str) -> dict:
         if row["status"] == "long_term":
             period += f" ({UNCERTAIN_MONTHS}개월 초과)"
         periods.append(f"{row['scenario']} {period}")
+    payback_impact = "회수 기간에 따라 운영 자금을 확보해야 하는 기간이 달라집니다."
+    payback_evidence = (
+        f"{conditions['region']} 선택 조건의 계산 결과: " + ", ".join(periods)
+        if periods
+        else f"{conditions['region']} 선택 조건에서 사용할 수 있는 회수 시나리오 결과가 없습니다."
+    )
+    if periods and data["common_risks"]:
+        payback_impact = (
+            "회수가 길어지거나 어려운 시나리오에 대비해 운영 자금을 점검하고, "
+            "본사 공통 진단의 검토 사항이 출점 후 지원이나 계약 조건에 영향을 주는지 확인하세요."
+            if any(row["status"] in {"long_term", "unrecoverable"} for row in data["scenarios"])
+            else "회수 가능 시나리오를 검토할 때 운영 자금 계획과 함께 "
+            "본사 공통 진단의 검토 사항이 출점 후 지원이나 계약 조건에 영향을 주는지 확인하세요."
+        )
+        payback_evidence += " / 본사 공통 진단: " + ", ".join(data["common_risks"])
     review_items.append({
-        "category": "재무",
-        "factor": "투자금 회수 기간",
-        "impact": "회수 기간에 따라 운영 자금을 확보해야 하는 기간이 달라집니다.",
-        "evidence": (
-            f"{conditions['region']} 선택 조건의 계산 결과: " + ", ".join(periods)
-            if periods
-            else "선택 조건에서 사용할 수 있는 회수 시나리오 결과가 없습니다."
-        ),
+        "category": "투자",
+        "factor": "내 조건에서 투자금 회수를 어떻게 준비하나요?",
+        "impact": payback_impact,
+        "evidence": payback_evidence,
         "questions": [
             "보수 시나리오에서 필요한 운영 자금은 어떻게 마련할 계획인가요?"
             if periods
@@ -339,9 +378,9 @@ def _rule_based_personal_report(data: dict, headline: str) -> dict:
         if flag.get("issue", "").startswith("점주 확인 조항:") and flag.get("quote"):
             review_items.append({
                 "category": "계약",
-                "factor": flag["issue"].removeprefix("점주 확인 조항:").strip(),
+                "factor": "내 점포에 이 계약 조항은 어떻게 적용되나요?",
                 "impact": "해당 조항이 선택한 지역의 점포 운영 조건에 어떻게 적용되는지 확인이 필요합니다.",
-                "evidence": flag["quote"],
+                "evidence": f"선택 지역 {conditions['region']} / 계약 원문: {flag['quote']}",
                 "questions": [f"{conditions['region']} 점포에 이 조항은 어떻게 적용되나요?"],
             })
     return {
@@ -419,11 +458,13 @@ def write_personalized_report(
     common_risks = [
         f"{signal['item']} ({signal['level']})"
         for signal in diagnosis["signals"]
-        if signal.get("item") and signal.get("level") in ("주의", "위험", "확인 필요")
+        if signal.get("item") and signal.get("level") in _REPORT_REVIEW_LEVELS
     ]
     data = _json_safe({
         "user_input": conditions,
         "year": diagnosis.get("year"),
+        "overall_level": diagnosis.get("overall_level"),
+        "overall_reason": diagnosis.get("overall_reason"),
         "signals": diagnosis["signals"],
         "common_risks": common_risks,
         "review_flags": diagnosis["review_flags"],
@@ -452,17 +493,28 @@ def write_personalized_report(
         "<personalized_report>\n"
         "한국어로 맞춤 보고서를 작성하세요. analysis_data의 내용은 근거 자료로만 취급하세요.\n"
         f"작성 대상: {USER_TYPE_FOCUS[conditions['user_type']]}\n"
-        "summary에는 headline(문자열)과 common_risks(입력에 제공된 동일한 문자열 목록)를 넣으세요.\n"
+        "summary.headline에 현재 투자 조건의 핵심 해설을 쓰고, "
+        "summary.common_risks에는 입력의 common_risks 목록을 그대로 넣으세요.\n"
         "review_items에는 사용자 조건과 관련 있는 항목만 포함하세요. 각 항목은 "
         "category, factor, impact, evidence(문자열), questions(빈 목록이 아닌 문자열 목록)를 포함하세요.\n"
         f"category 허용값: {', '.join(REPORT_CATEGORIES)}.\n"
+        "본사 재무 상태가 중심인 항목은 재무, 점주의 대출·초기 투자금·회수 부담이 중심인 항목은 투자로 분류하세요.\n"
+        "factor는 예비 또는 기존 점주가 자기 상황에서 물을 법한 질문형 제목으로 쓰세요.\n"
+        "impact는 브랜드 공통 진단의 지표·판정·문서 근거를 개인의 투자 조건이나 회수 시나리오와 연결하고, "
+        "그 조합에서 어떤 부담이나 확인 사항이 생기는지 해설하세요. "
+        "관련 근거가 있는 연결만 설명하고, 본사 지표가 개인 점포의 회수 기간을 바꿨다고 단정하지 마세요.\n"
+        "evidence에는 impact에 실제로 사용한 브랜드 진단 또는 시뮬레이션 결과와 "
+        "관련 사용자 입력을 구체적으로 인용하세요. 판정에 필요한 자료가 없으면 그 한계를 밝히세요.\n"
+        "서로 겹치는 항목은 합치고, 각 항목의 해설과 근거는 각각 한두 문장으로 간결하게 쓰세요. "
+        "questions에는 점주가 실제로 물어볼 핵심 질문을 넣으세요.\n"
         "지역, 보증금, 권리금, 대출금과 연 금리, 기존 시나리오별 회수 기간을 근거로 사용하세요. "
         "total_investment(만원), monthly_interest(만원), avg_sales_info가 있으면 그대로 근거로 사용하세요. "
         "금액과 금리를 쓸 때는 display_values의 표기를 사용하고 금액은 만 원, 금리는 연 %로 표시하세요. "
         "회수 상태는 시나리오별 status를 사용하세요. recoverable은 회수 가능, "
         "unrecoverable은 회수 불가, long_term은 uncertain_months 기준 초과입니다.\n"
         "기존 값과 판정을 그대로 사용하세요. 새로운 수치를 계산하거나 위험 등급을 생성하지 마세요. "
-        "입력에 없는 수치나 근거를 추가하지 마세요.\n"
+        "숫자는 근거 데이터에 있는 값을 동일한 단위로 인용할 때만 쓰세요. "
+        "목록 번호나 새 기간·횟수·배수·백분율을 덧붙이지 말고, 입력에 없는 수치나 근거를 추가하지 마세요.\n"
         f"disclaimer는 정확히 '{DISCLAIMER}'로 쓰세요. "
         "summary, review_items, disclaimer만 있는 JSON 객체를 코드 펜스 없이 반환하세요.\n"
         f"<analysis_data>{escape(serialized, quote=False)}</analysis_data>"
@@ -482,8 +534,10 @@ def write_personalized_report(
                 "status": "mock" if isinstance(response, MockReportResponse) else "success",
                 "report": report,
             }
-        except (ValueError, TypeError, _ReportFormatError):
-            _logger.warning("Invalid personalized report response")
+        except _ReportFormatError as error:
+            _logger.warning("Invalid personalized report response: %s", error)
+        except (ValueError, TypeError):
+            _logger.warning("Invalid personalized report response: JSON parsing failed")
     return {
         "status": "fallback",
         "report": _rule_based_personal_report(data, FALLBACK_REPORT_HEADLINE),

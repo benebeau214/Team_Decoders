@@ -576,6 +576,7 @@ def main() -> None:
                     with st.expander(f"{item['category']} · {item['factor']}"):
                         st.text(item["impact"])
                         st.text(f"근거: {item['evidence']}")
+                        st.markdown("**본사에 확인할 질문**")
                         for question in item["questions"]:
                             st.text(question)
             st.caption(report["disclaimer"])
