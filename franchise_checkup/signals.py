@@ -207,6 +207,168 @@ def judge_risk_signals(
     ]
 
 
+REVIEW_LOW = "낮음"
+REVIEW_MEDIUM = "보통"
+REVIEW_HIGH = "높음"
+REVIEW_DATA_CHECK = "자료 확인 필요"
+REVIEW_NOT_APPLICABLE = "해당 없음"
+
+REVIEW_PRIORITY_NOTICE = (
+    "검토 필요도는 한국은행 업종 종합값을 참고해 확인 우선순위를 나타낸 프로젝트 내부 지표이며, "
+    "기업의 공식 신용등급·재무 건전성 판정 또는 투자 적합성 평가가 아닙니다."
+)
+
+_BENCHMARK_KEYS = ("debt_ratio", "op_margin")
+
+
+def _finite_or_none(value) -> float | None:
+    """bool이 아닌 유한한 숫자면 float로, 아니면 None을 반환합니다."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if not math.isfinite(value):
+        return None
+    return float(value)
+
+
+def _fmt_pct(value: float) -> str:
+    return f"{value:.2f}%"
+
+
+def _judge_debt_ratio(
+    debt_ratio: float | None,
+    aggregate: float | None,
+    capital_status: str,
+) -> tuple[str, str]:
+    if debt_ratio is None:
+        if capital_status == "완전잠식":
+            return (
+                REVIEW_NOT_APPLICABLE,
+                "자본총계가 0 이하라 부채비율을 계산할 수 없습니다. 자본 상태 항목을 확인해 주세요.",
+            )
+        return REVIEW_DATA_CHECK, "부채비율 정보가 없어 업종 비교를 할 수 없습니다."
+    if aggregate is None:
+        return REVIEW_DATA_CHECK, "비교할 업종 종합값이 없어 부채비율을 비교하지 않았습니다."
+    if debt_ratio <= aggregate:
+        return (
+            REVIEW_LOW,
+            f"부채비율 {_fmt_pct(debt_ratio)}이 업종 종합값 {_fmt_pct(aggregate)} 이하입니다.",
+        )
+    # 상대 비교만으로는 '높음'을 부여하지 않는다.
+    return (
+        REVIEW_MEDIUM,
+        f"부채비율 {_fmt_pct(debt_ratio)}이 업종 종합값 {_fmt_pct(aggregate)}을 초과합니다.",
+    )
+
+
+def _judge_op_margin(op_margin: float | None, aggregate: float | None) -> tuple[str, str]:
+    if op_margin is None:
+        return REVIEW_DATA_CHECK, "영업이익률 정보가 없어 판단할 수 없습니다."
+    # 영업손실은 업종 기준이 없어도 확인되는 절대 사실이다.
+    if op_margin < 0:
+        return REVIEW_HIGH, f"영업이익률 {_fmt_pct(op_margin)}로 영업손실이 발생했습니다."
+    if aggregate is None:
+        return REVIEW_DATA_CHECK, "비교할 업종 종합값이 없어 영업이익률을 비교하지 않았습니다."
+    if op_margin >= aggregate:
+        return (
+            REVIEW_LOW,
+            f"영업이익률 {_fmt_pct(op_margin)}이 업종 종합값 {_fmt_pct(aggregate)} 이상입니다.",
+        )
+    return (
+        REVIEW_MEDIUM,
+        f"영업이익률 {_fmt_pct(op_margin)}이 업종 종합값 {_fmt_pct(aggregate)} 미만입니다.",
+    )
+
+
+def _judge_capital_status(capital_status: str) -> tuple[str, str]:
+    if capital_status == "정상":
+        return REVIEW_LOW, "자본잠식이 없습니다."
+    if capital_status in {"부분잠식", "완전잠식"}:
+        return REVIEW_HIGH, f"{capital_status} 상태입니다."
+    return REVIEW_DATA_CHECK, "자본 상태를 확인할 수 없습니다."
+
+
+def judge_review_priority(ratios: dict, benchmark: dict | None) -> dict:
+    """한국은행 업종 종합값을 참고해 지표별·종합 검토 필요도를 판정합니다.
+
+    규칙:
+        1. 영업손실 또는 부분·완전자본잠식이 하나라도 있으면 '높음'.
+        2. '높음'이 없고 부채비율·영업이익률 상대 비교 중 하나라도 '보통'이면 '보통'.
+        3. 핵심 항목이 모두 '낮음'이면 '낮음'.
+        4. 필수 데이터나 업종 기준이 없으면 등급과 별도로 data_check_needed=True.
+           확인된 '높음'·'보통'은 유지하고, 결측이 있으면 '낮음'으로 추정하지 않는다(level=None).
+
+    계약 종료율은 종합 판정에 포함하지 않는다.
+
+    Args:
+        ratios: calc_financial_ratios의 반환값(debt_ratio, op_margin, capital_status).
+        benchmark: 같은 업종·연도의 업종 종합값. debt_ratio(%), op_margin(%) 키를 쓰며
+            industry_code, industry_name, year, source는 결과에 그대로 전달한다.
+            기준자료가 없으면 None.
+
+    Returns:
+        level: '낮음'·'보통'·'높음' 또는 None(판정 불가),
+        data_check_needed: 자료 확인 필요 여부,
+        items: 부채비율·영업이익률·자본 상태 순서의 지표별 판정 목록,
+        benchmark: 적용한 업종 기준 메타데이터(없으면 None),
+        notice: 내부 참고 지표임을 알리는 면책 문구.
+
+    Raises:
+        ValueError: ratios가 딕셔너리가 아니거나 필수 키가 없을 때,
+            benchmark가 None도 딕셔너리도 아닐 때.
+    """
+    required_keys = {"debt_ratio", "op_margin", "capital_status"}
+    if not isinstance(ratios, dict) or not required_keys.issubset(ratios):
+        raise ValueError("필수 지표 누락")
+    if benchmark is not None and not isinstance(benchmark, dict):
+        raise ValueError("업종 기준 형식 오류")
+
+    benchmark = benchmark or {}
+    debt_aggregate = _finite_or_none(benchmark.get("debt_ratio"))
+    margin_aggregate = _finite_or_none(benchmark.get("op_margin"))
+    debt_ratio = _finite_or_none(ratios["debt_ratio"])
+    op_margin = _finite_or_none(ratios["op_margin"])
+    capital_status = ratios["capital_status"]
+
+    debt_level, debt_reason = _judge_debt_ratio(debt_ratio, debt_aggregate, capital_status)
+    margin_level, margin_reason = _judge_op_margin(op_margin, margin_aggregate)
+    capital_level, capital_reason = _judge_capital_status(capital_status)
+
+    items = [
+        {"item": "부채비율", "level": debt_level, "value": debt_ratio,
+         "benchmark": debt_aggregate, "reason": debt_reason},
+        {"item": "영업이익률", "level": margin_level, "value": op_margin,
+         "benchmark": margin_aggregate, "reason": margin_reason},
+        {"item": "자본 상태", "level": capital_level, "value": capital_status,
+         "benchmark": None, "reason": capital_reason},
+    ]
+    levels = [item["level"] for item in items]
+    data_check_needed = REVIEW_DATA_CHECK in levels or not benchmark
+
+    if REVIEW_HIGH in levels:
+        level = REVIEW_HIGH
+    elif REVIEW_MEDIUM in levels:
+        level = REVIEW_MEDIUM
+    elif data_check_needed:
+        level = None
+    else:
+        level = REVIEW_LOW
+
+    meta = None
+    if benchmark:
+        meta = {
+            key: benchmark.get(key)
+            for key in ("industry_code", "industry_name", "year", "source", *_BENCHMARK_KEYS)
+        }
+
+    return {
+        "level": level,
+        "data_check_needed": data_check_needed,
+        "items": items,
+        "benchmark": meta,
+        "notice": REVIEW_PRIORITY_NOTICE,
+    }
+
+
 _COMPARISON_FIELDS = (
     ("relationship", "관계"),
     ("transaction_type", "거래 유형"),

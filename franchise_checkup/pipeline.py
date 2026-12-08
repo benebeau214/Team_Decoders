@@ -39,6 +39,7 @@ try:
     from franchise_checkup.signals import (
         calc_financial_ratios,
         calc_termination_rate,
+        judge_review_priority,
         judge_risk_signals,
         cross_check_documents,
     )
@@ -50,6 +51,7 @@ except ImportError as error:
     simulate_payback = None
     calc_financial_ratios = None
     calc_termination_rate = None
+    judge_review_priority = None
     judge_risk_signals = None
     cross_check_documents = None
     _ANALYSIS_IMPORT_ERROR = error
@@ -315,6 +317,176 @@ def _safe_clause_review_flags(clause_text, extractor, call_llm):
     except Exception:
         logger.exception("Unfavorable-clause extraction failed")
         return [{"issue": "불리한 계약 조항 추출 실패", "evidence": "원문을 확인해 주세요."}]
+
+
+def _document_review(
+    tables: dict[str, pd.DataFrame],
+    brand: str,
+    year: int,
+    year_summary: dict[str, int | None],
+    disc_row: dict[str, Any],
+    warnings: list[str],
+    call_llm: Callable[[str], str],
+) -> tuple[list[str], list[dict[str, Any]], dict[str, Any] | None, dict[str, Any] | None]:
+    """기준연도 최신성 경고와 감사 주석·계약 조항 확인 목록을 만든다."""
+    freshness = _freshness_warnings(
+        year,
+        year_summary["financial_latest"],
+        year_summary["disclosure_latest"],
+        _latest_year(_brand_rows(tables["audit_notes.csv"], brand)),
+        _latest_year(_brand_rows(tables["disclosure_clauses.csv"], brand)),
+    )
+    review_flags: list[dict[str, Any]] = [
+        {"issue": "기준연도 최신성 확인", "evidence": warning}
+        for warning in freshness
+    ]
+    audit = _one_row(tables["audit_notes.csv"], brand, year, "감사보고서 주석", warnings)
+    clauses = _one_row(tables["disclosure_clauses.csv"], brand, year, "계약 조항", warnings)
+    if audit is None:
+        review_flags.append({
+            "issue": "감사보고서 주석 자료 누락",
+            "evidence": f"{year}년 자료가 없어 특수관계자 거래 추출과 교차 확인을 수행하지 못했습니다.",
+        })
+    else:
+        review_flags.extend(_safe_audit_review_flags(
+            audit.get("note_text"), disc_row, extract_related_party_deals,
+            cross_check_documents, call_llm,
+        ))
+    if clauses is None:
+        review_flags.append({
+            "issue": "정보공개서 계약 조항 자료 누락",
+            "evidence": f"{year}년 자료가 없어 불리한 조항 추출을 수행하지 못했습니다.",
+        })
+    else:
+        review_flags.extend(_safe_clause_review_flags(
+            clauses.get("clause_text"), extract_unfavorable_clauses, call_llm,
+        ))
+    return freshness, review_flags, audit, clauses
+
+
+def _priority_benchmark(benchmark: dict[str, Any]) -> dict[str, Any] | None:
+    """get_brand_benchmark 결과를 judge_review_priority 입력 형식으로 바꾼다."""
+    metrics = benchmark.get("metrics") or {}
+    if all(value is None for value in metrics.values()):
+        return None
+    sources = sorted({
+        str(source.get("source_file")) for source in benchmark.get("sources", [])
+        if source.get("source_file")
+    })
+    return {
+        "industry_code": benchmark.get("industry_code"),
+        "industry_name": benchmark.get("industry_name"),
+        "year": benchmark.get("reference_year"),
+        "source": ", ".join(sources) or None,
+        "debt_ratio": metrics.get("debt_ratio"),
+        "op_margin": metrics.get("operating_margin"),
+    }
+
+
+def run_brand_diagnosis(
+    tables: dict[str, pd.DataFrame],
+    reference_tables: dict[str, pd.DataFrame] | None,
+    brand: str,
+    call_llm: Callable[[str], str] | None = None,
+) -> dict[str, Any]:
+    """개인 투자 조건 없이 브랜드 공통 진단만 실행한다.
+
+    투자 조건이 바뀌어도 다시 실행할 필요가 없도록 사용자 입력을 받지 않는다.
+    기준연도는 run_checkup·prepare_simulation_data와 같은 _common_year_summary로 고른다.
+
+    Args:
+        tables: 정제 데이터 5종.
+        reference_tables: 브랜드 업종 매핑과 한국은행 기준자료.
+            None이면 load_reference_tables()로 저장소 기준자료를 불러온다.
+        brand: 지원 브랜드명.
+        call_llm: 문서 분석에 쓸 LLM 함수. None이면 llm_client.llm_call.
+
+    Returns:
+        brand, year, year_summary, fin_row, disc_row, ratios, review_priority,
+        termination_rate, benchmark, freshness, review_flags, audit_text,
+        clause_text, warnings 키를 가진 dict. review_priority는
+        judge_review_priority의 반환값이다.
+
+    Raises:
+        PipelineError: 지원 대상 외 브랜드, 분석 모듈 import 실패,
+            데이터 표·필수 컬럼·기준자료 누락, 브랜드 자료 없음,
+            공통 기준연도 없음, 기준연도 행 누락·중복.
+    """
+    call_llm = call_llm or llm_call
+    warnings: list[str] = []
+
+    if _ANALYSIS_IMPORT_ERROR is not None:
+        raise PipelineError(
+            "분석 모듈을 불러오지 못했습니다. 누락된 모듈 또는 의존성을 확인해 주세요: "
+            f"{_ANALYSIS_IMPORT_ERROR}"
+        )
+    if not isinstance(brand, str) or not brand.strip():
+        raise PipelineError("브랜드를 선택해 주세요.")
+    brand = brand.strip()
+    _check_tables(tables)
+    try:
+        references = reference_tables if reference_tables is not None else load_reference_tables()
+        if brand not in supported_brands(references):
+            raise PipelineError(f"{brand}은(는) 현재 서비스 지원 대상 브랜드가 아닙니다.")
+    except DataLoadError as error:
+        raise PipelineError(f"업종 기준자료를 불러오지 못했습니다: {error}") from error
+
+    financial = _brand_rows(tables["hq_financials.csv"], brand)
+    disclosure = _brand_rows(tables["franchise_disclosure.csv"], brand)
+    if financial.empty or disclosure.empty:
+        raise PipelineError("선택한 브랜드의 본사 재무 또는 정보공개서 자료가 없습니다.")
+
+    year_summary = _common_year_summary(financial, disclosure)
+    year = year_summary["selected"]
+    if year is None:
+        raise PipelineError("본사 재무와 정보공개서에서 일치하는 기준연도를 찾지 못했습니다.")
+
+    try:
+        benchmark = get_brand_benchmark(brand, year, references)
+    except UnsupportedBrandError as error:
+        raise PipelineError(str(error)) from error
+    except (DataLoadError, ValueError) as error:
+        raise PipelineError(f"업종 기준자료를 연결하지 못했습니다: {error}") from error
+
+    fin_row = _one_row(tables["hq_financials.csv"], brand, year, "본사 재무", warnings)
+    disc_row = _one_row(tables["franchise_disclosure.csv"], brand, year, "정보공개서", warnings)
+    if fin_row is None or disc_row is None:
+        raise PipelineError("기준연도 자료가 불완전해 분석을 진행하지 못했습니다.", warnings)
+
+    ratios = calc_financial_ratios(fin_row)
+    review_priority = judge_review_priority(ratios, _priority_benchmark(benchmark))
+    termination_rate = calc_termination_rate(disc_row)
+    warnings.extend(benchmark["warnings"])
+
+    freshness, review_flags, audit, clauses = _document_review(
+        tables, brand, year, year_summary, disc_row, warnings, call_llm,
+    )
+    # 계약 종료율은 종합 검토 필요도에 넣지 않고 사실값과 계약 확인 항목으로만 보여준다.
+    review_flags[0:0] = [
+        {
+            "issue": "계약 종료율 확인",
+            "evidence": (
+                f"{year}년 계약 해지·종료 비율은 {termination_rate:.2f}%입니다. "
+                "공인 비교 기준이 없어 검토 필요도에는 반영하지 않았습니다. 해지·종료 사유를 확인해 주세요."
+                if termination_rate is not None
+                else f"{year}년 계약 종료율을 계산할 자료가 없습니다. 정보공개서의 가맹점 변동 현황을 확인해 주세요."
+            ),
+        },
+        *(
+            {"issue": "업종 기준자료 확인", "evidence": warning}
+            for warning in benchmark["warnings"]
+        ),
+    ]
+
+    return {
+        "brand": brand, "year": year, "year_summary": year_summary,
+        "fin_row": fin_row, "disc_row": disc_row, "ratios": ratios,
+        "review_priority": review_priority, "termination_rate": termination_rate,
+        "benchmark": benchmark, "freshness": freshness, "review_flags": review_flags,
+        "audit_text": audit.get("note_text") if audit is not None else None,
+        "clause_text": clauses.get("clause_text") if clauses is not None else None,
+        "warnings": warnings,
+    }
 
 
 def run_checkup(
