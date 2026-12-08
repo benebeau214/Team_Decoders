@@ -1,591 +1,1539 @@
+"""Native Streamlit UI: brand exploration, common diagnosis and investment review."""
 from __future__ import annotations
 
 import hashlib
+import html
 import logging
 import math
+import os
 import sys
-from collections.abc import Sequence
 from pathlib import Path
-from typing import Protocol, SupportsFloat
+from typing import SupportsFloat
 
+import pandas as pd
 import streamlit as st
+import streamlit.components.v1 as components
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from franchise_checkup.data_loader import (
-    CSV_NAMES,
-    DataLoadError,
-    load_tables_from_uploads,
-)
-from franchise_checkup.llm_tasks import write_personalized_report
-from franchise_checkup.pipeline import (
-    PipelineError,
-    common_brands,
-    list_regions,
-    prepare_simulation_data,
-    run_checkup,
-    run_investment_simulation,
-)
+from franchise_checkup import ui_state as state_ops
 from franchise_checkup.payback import UNCERTAIN_MONTHS
-from llm_client import llm_call
+from franchise_checkup.ui_backend import Backend
 
 logger = logging.getLogger(__name__)
+DISCLAIMER = "이 서비스는 공개 자료와 가정에 기반한 참고 정보를 제공하며, 기업의 건전성·부실 가능성 또는 투자 적합성을 보증하지 않습니다."
+STATUS_LABELS = {"recoverable": f"{UNCERTAIN_MONTHS}개월 이내", "long_term": f"회수 불확실 ({UNCERTAIN_MONTHS}개월 초과)", "unrecoverable": "회수 불가 (월 순이익 0 이하)"}
+LEVELS = {"낮음": ("low", "낮음"), "보통": ("medium", "보통"), "높음": ("high", "높음"), "자료 확인 필요": ("unknown", "자료 확인 필요"), "판정 불가": ("unknown", "자료 확인 필요"), "확인 필요": ("unknown", "자료 확인 필요"), "해당 없음": ("unknown", "해당 없음")}
+METRICS = ("부채비율", "영업이익률", "자본잠식", "계약 해지율")
 
 
-class _UploadedFile(Protocol):
-    """업로드 서명 생성에 필요한 Streamlit 파일 객체의 인터페이스."""
-
-    name: str
-
-    def getvalue(self) -> bytes: ...
+def escape(value) -> str:
+    return html.escape(str(value), quote=True)
 
 
-def get_upload_signature(
-    uploaded_files: Sequence[_UploadedFile],
-) -> tuple[tuple[str, str], ...]:
-    """업로드 파일 조합을 이름과 내용 해시의 정렬된 튜플로 표현한다.
-
-    Args:
-        uploaded_files: 이름과 바이트 내용을 제공하는 업로드 파일 객체들.
-
-    Returns:
-        파일 이름과 SHA-256 해시를 이름순으로 담은 튜플. 파일이 같고
-        순서만 달라진 업로드는 같은 서명을 반환한다.
-    """
-    return tuple(
-        (file.name, hashlib.sha256(file.getvalue()).hexdigest())
-        for file in sorted(uploaded_files, key=lambda uploaded_file: uploaded_file.name)
-    )
-
-
-def format_percent(value: SupportsFloat | str | None) -> str:
-    """숫자 입력을 소수점 첫째 자리까지 백분율 형식으로 표시한다.
-
-    Args:
-        value: 숫자처럼 변환할 수 있는 값. ``None``, 변환할 수 없는 값,
-            무한대 및 NaN은 미확인 값으로 취급한다.
-
-    Returns:
-        유효한 유한 숫자는 천 단위 구분자와 소수점 한 자리의 ``%`` 문자열로,
-        그 외 값은 ``"확인 필요"``로 반환한다.
-    """
-    if value is None:
-        return "확인 필요"
-
+def finite(value) -> float | None:
     try:
-        numeric_value = float(value)
+        number = float(value)
+        return number if math.isfinite(number) else None
     except (TypeError, ValueError, OverflowError):
-        return "확인 필요"
+        return None
 
-    if not math.isfinite(numeric_value):
-        return "확인 필요"
 
-    return f"{numeric_value:,.1f}%"
+def format_percent(value: SupportsFloat | str | None, decimals: int = 1) -> str:
+    number = finite(value)
+    return "확인 필요" if number is None else f"{number:,.{decimals}f}%"
+
+
+def format_money(value) -> str:
+    number = finite(value)
+    if number is None:
+        return "확인 필요"
+    rounded = round(abs(number), 1)
+    eok, rest = divmod(rounded, 10000)
+    fmt = lambda n: f"{n:,.1f}".removesuffix(".0")
+    return ("−" if number < 0 and rounded else "") + (f"{int(eok):,}억" + (f" {fmt(rest)}만원" if rest else "원") if eok else f"{fmt(rest)}만원")
 
 
 def format_signal_value(item, value) -> str:
-    """재무 신호 표의 '값' 열에 표시할 문자열을 만든다."""
     if item == "자본잠식":
-        # value는 "정상" / "부분잠식" / "완전잠식" / "NA" 중 하나
-        if not value or value == "NA":
-            return "확인 필요"
-        return value
-    # 나머지(부채비율·영업이익률·계약 해지율)는 비율 숫자
-    return format_percent(value)
+        return {"정상": "잠식 없음", "미발생": "잠식 없음", "잠식 없음": "잠식 없음", "부분잠식": "부분자본잠식", "완전잠식": "완전자본잠식", "부분자본잠식": "부분자본잠식", "완전자본잠식": "완전자본잠식"}.get(str(value), "확인 필요")
+    # Match the precision of the backend's financial comparison reasons.
+    return format_percent(value, 2)
 
 
-def describe_payback(months) -> str:
-    """회수 기간(개월)을 사용자가 읽을 판정 문구로 바꾼다."""
-    if months is None or math.isnan(months):
-        return "회수 불가 (월 순이익 0 이하)"
-    if months > UNCERTAIN_MONTHS:
-        return f"회수 불확실 ({UNCERTAIN_MONTHS}개월 초과)"
-    return f"{UNCERTAIN_MONTHS}개월 이내"
+def describe_payback(months, uncertain=None, profit=None) -> str:
+    value = finite(months)
+    if value is None:
+        net_profit = finite(profit)
+        return "회수 불가 (월 순이익 0 이하)" if net_profit is not None and net_profit <= 0 else "회수 기간 확인 필요"
+    # Respect the backend's unrounded classification when available.
+    if uncertain is not None and not pd.isna(uncertain):
+        is_uncertain = bool(uncertain)
+    else:
+        is_uncertain = value > UNCERTAIN_MONTHS
+    return f"회수 불확실 ({UNCERTAIN_MONTHS}개월 초과)" if is_uncertain else f"{UNCERTAIN_MONTHS}개월 이내"
 
 
-def _show_csv_list() -> None:
-    st.info("**필요한 CSV 파일 목록:**\n" + "\n".join(f"- `{name}`" for name in CSV_NAMES))
+def section(number: str, title: str, description: str = "") -> None:
+    st.markdown(f'<div class="fc-section"><span class="fc-number">{escape(number)}</span><div><h2>{escape(title)}</h2><p>{escape(description)}</p></div></div>', unsafe_allow_html=True)
+
+
+def plain(value) -> None:
+    # Treat backend/document/LLM text as data, never raw Markdown or HTML.
+    st.markdown(f'<p class="fc-text">{escape(value)}</p>', unsafe_allow_html=True)
+
+
+def request_scroll_top() -> None:
+    # A one-shot request, independent of analysis/cache state.
+    st.session_state["scroll_top_pending"] = True
+    st.session_state["scroll_top_revision"] = st.session_state.get("scroll_top_revision", 0) + 1
+
+
+def scroll_top_if_requested() -> None:
+    if not st.session_state.pop("scroll_top_pending", False):
+        return
+    revision = int(st.session_state.get("scroll_top_revision", 0))
+    # Streamlit has no native page-scroll command. This zero-height component
+    # tries the host's scroll containers after the new page has been rendered.
+    with st.container(key="scroll_top_bridge"):
+        components.html("""
+<script>
+// Navigation revision: """ + str(revision) + """
+(() => {
+  try {
+    const host = window.parent;
+    const doc = host.document;
+    let cancelled = false;
+    const events = ['wheel', 'touchstart', 'pointerdown', 'keydown'];
+    const cancel = () => { cancelled = true; cleanup(); };
+    function cleanup() {
+      events.forEach(event => doc.removeEventListener(event, cancel, true));
+    }
+    events.forEach(event => doc.addEventListener(event, cancel, {capture:true, passive:true}));
+    function resetScroll() {
+      if (cancelled) return;
+      // Reset the actual Streamlit scroll host, not merely the iframe.
+      doc.querySelectorAll('[data-testid="stMain"], [data-testid="stAppViewContainer"], [data-testid="stApp"], section.main').forEach(el => {
+        el.scrollTo({top:0, left:0, behavior:'instant'});
+      });
+      host.scrollTo({top:0, left:0, behavior:'instant'});
+    }
+    host.requestAnimationFrame(() => host.requestAnimationFrame(resetScroll));
+    window.setTimeout(resetScroll, 120);
+    window.setTimeout(() => { resetScroll(); cleanup(); }, 300);
+    window.addEventListener('pagehide', cleanup, {once:true});
+  } catch (_) {
+    // Embedded or restricted deployments may forbid access to the host DOM.
+  }
+})();
+</script>""", height=0, scrolling=False)
+
+
+def go(view: str) -> None:
+    if st.session_state.get("current_view") != view:
+        st.session_state["current_view"] = view
+        request_scroll_top()
+
+
+def reset_data() -> None:
+    for key, default in state_ops.DEFAULTS.items():
+        st.session_state[key] = default
+    for key in list(st.session_state):
+        if key.startswith("ui_"):
+            del st.session_state[key]
+
+
+def safe_data_error(error: Exception) -> str:
+    """Expose the error category and known CSV/column names, not internal paths."""
+    text = str(error)
+    files = ("hq_financials.csv", "franchise_disclosure.csv", "region_sales.csv",
+             "audit_notes.csv", "disclosure_clauses.csv", "brand_industry_map.csv", "bok_benchmarks.csv")
+    known = [name for name in files if name in text]
+    suffix = f" (확인할 파일: {', '.join(known)})" if known else ""
+    lower = text.lower()
+    if "directory" in lower or "디렉터리" in text:
+        return "분석 자료 폴더를 찾을 수 없습니다. 서비스 관리자에게 문의해 주세요."
+    if "column" in lower or "필수 열" in text:
+        return "분석 자료의 필수 열이 누락되었거나 형식이 올바르지 않습니다." + suffix
+    if "누락" in text or isinstance(error, FileNotFoundError) or "missing" in lower:
+        return "필수 분석 자료가 누락되었습니다." + suffix
+    if "중복" in text or "duplicate" in lower:
+        return "분석 자료에 중복된 항목이 있습니다." + suffix
+    return "분석 자료를 불러오지 못했습니다. 파일 형식 또는 연결 상태를 확인해 주세요." + suffix
+
+
+def load_data(backend: Backend) -> dict | None:
+    ss = st.session_state
+    if ss["tables"] is None and ss["load_error"] is None:
+        try:
+            with st.spinner("저장소의 분석 자료를 불러오는 중입니다."):
+                ss["tables"] = backend.load(PROJECT_ROOT)
+                ss["benchmark_tables"] = backend.benchmarks
+        except Exception as error:
+            logger.exception("Data loading failed")
+            ss["tables"] = None
+            ss["benchmark_tables"] = None
+            ss["load_error"] = safe_data_error(error)
+    if ss["load_error"]:
+        st.error(ss["load_error"])
+        st.button("다시 불러오기", on_click=reset_data, key="ui_retry_load")
+        st.caption("잠시 후 다시 불러오거나 서비스 관리자에게 문의해 주세요.")
+    backend.tables = ss["tables"]
+    backend.benchmarks = ss.get("benchmark_tables")
+    return ss["tables"]
+
+
+def show_explore(backend: Backend, tables: dict, available: dict) -> None:
+    """브랜드 검색과 선택에 집중한 첫 화면 (native Streamlit)."""
+    with st.container(key="home_page"):
+        st.markdown(
+            '<div class="fc-home-hero">'
+            '<p class="fc-home-eyebrow">가맹 계약 전, 충분히 알아보고 결정하세요.</p>'
+            '<h1>어떤 브랜드를 살펴볼까요?</h1>'
+            '<p class="fc-home-description">공개된 재무자료와 정보공개서를 바탕으로 가맹본부를 분석합니다.</p>'
+            '</div>', unsafe_allow_html=True,
+        )
+        try:
+            brands = backend.brands(tables)
+        except Exception:
+            logger.exception("Supported brand loading failed")
+            st.error("지원 브랜드 목록을 불러오지 못했습니다. 기준자료 연결을 확인해 주세요.")
+            return
+        # A centered native widget; no iframe, custom component or JavaScript.
+        with st.container(key="home_search"):
+            query = st.text_input(
+                "브랜드 검색", placeholder="브랜드명 검색",
+                key="ui_brand_query", label_visibility="collapsed",
+            )
+        filtered = [brand for brand in brands if query.strip().casefold() in str(brand).casefold()]
+        with st.container(key="home_catalog"):
+            label = f"검색 결과 {len(filtered)}개" if query.strip() else f"전체 브랜드 {len(brands)}개"
+            mode = "UI PREVIEW · 가상 브랜드 데이터" if backend.preview else "저장소 수록 브랜드"
+            st.markdown(
+                f'<div class="fc-home-list-heading"><strong>{escape(label)}</strong>'
+                f'<span>{escape(mode)}</span></div>', unsafe_allow_html=True,
+            )
+            if not available["diagnosis"]:
+                st.info("현재 브랜드 진단을 이용할 수 없습니다. 투자 계산은 이용 가능한 경우 별도로 확인할 수 있습니다.")
+            if not brands:
+                st.warning("현재 분석 가능한 브랜드가 없습니다.")
+            elif not filtered:
+                st.markdown('<p class="fc-home-empty">검색 조건에 맞는 브랜드가 없습니다.</p>', unsafe_allow_html=True)
+                st.button("검색 조건 초기화", key="ui_clear_search", on_click=clear_brand_query)
+            for start in range(0, len(filtered), 3):
+                cols = st.columns(3, gap="small")
+                for col, brand in zip(cols, filtered[start:start+3]):
+                    with col:
+                        key = hashlib.sha256(str(brand).encode()).hexdigest()[:20]
+                        # Button label supports limited Markdown; escape its control characters.
+                        label = "".join("\\" + ch if ch in "\\`*_[]!<>~" else ch for ch in str(brand))
+                        if st.button(label, key=f"ui_brand_{key}", use_container_width=True,
+                                     disabled=not (available["diagnosis"] or available["simulation"]), help=f"{brand} 브랜드 진단 보기"):
+                            state_ops.select_brand(st.session_state, brand)
+                            request_scroll_top()
+                            st.rerun()
+        # Figma-style feature guide; only features in the current MVP are advertised.
+        st.markdown(
+            '<section class="fc-home-guide" aria-label="서비스 이용 안내">'
+            '<h2>브랜드를 선택하면 다음 정보를 확인할 수 있습니다.</h2>'
+            '<div class="fc-home-features">'
+            '<div class="fc-home-feature">'
+            '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M6 2h8l4 4v16H6z"/><path d="M14 2v5h5M9 13h6M9 17h5"/></svg>'
+            '<h3>브랜드 진단</h3><p>본사의 재무 상태와 계약 관련 확인 사항</p>'
+            '<span>예비·기존 가맹점주</span></div>'
+            '<div class="fc-home-feature">'
+            '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 6h15v13H4a2 2 0 0 1-2-2V6a3 3 0 0 1 3-3h12v3"/><path d="M15 11h6v4h-6z"/></svg>'
+            '<h3>투자 시뮬레이션</h3><p>개인 투자 조건에 따른 예상 회수 기간</p>'
+            '<span>예비 가맹점주</span></div>'
+            '<div class="fc-home-feature">'
+            '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 4h16v12H9l-5 4zM8 8h8M8 12h5"/></svg>'
+            '<h3>AI 맞춤 해설</h3><p>개인별 투자 부담 요인과 확인 질문</p>'
+            '<span>예비 가맹점주</span></div>'
+            '</div></section>', unsafe_allow_html=True,
+        )
+        st.markdown(
+            '<div class="fc-home-footer">'
+            f'<p class="fc-home-disclaimer">{escape(DISCLAIMER)}</p></div>',
+            unsafe_allow_html=True,
+        )
+        with st.container(key="home_tools"):
+            st.button("데이터 다시 불러오기", key="ui_reload_data", on_click=reset_data)
+
+
+def clear_brand_query() -> None:
+    st.session_state["ui_brand_query"] = ""
+
+
+def show_result_navigation(diagnosis: dict | None, available: dict) -> None:
+    ss = st.session_state
+    with st.container(key="result_navigation"):
+        with st.container(key="result_brand_row"):
+            left, right = st.columns([5, 1], vertical_alignment="center")
+            with left:
+                raw_year = (diagnosis or {}).get("year") or (ss.get("simulation_brand_data") or {}).get("year")
+                year = f"공통 분석 기준연도 {raw_year}년" if raw_year else "기준연도 확인 필요"
+                category = (diagnosis or {}).get("category", "")
+                meta = " · ".join(str(x) for x in (category, year) if x)
+                st.markdown(f'<div class="fc-compact-brand"><div class="fc-brand-name" role="heading" aria-level="1">{escape(ss["selected_brand"])}</div><div class="fc-brand-meta">{escape(meta)}</div></div>', unsafe_allow_html=True)
+            with right:
+                st.button("← 브랜드 목록", key="ui_go_explore", use_container_width=True, on_click=go, args=("explore",))
+        with st.container(key="result_tabs"):
+            cols = st.columns(2, gap=None, vertical_alignment="center")
+            for col, view, label in ((cols[0], "diagnosis", "브랜드 진단"), (cols[1], "simulation", "개인 맞춤 투자 분석")):
+                with col:
+                    st.button(label, key=f"ui_go_{view}", type="primary" if ss["current_view"] == view else "secondary", use_container_width=True, disabled=view == "simulation" and not available["simulation"], on_click=go, args=(view,))
+
+
+def benchmark_view(signal: dict, year) -> tuple[str, str, dict]:
+    bench = signal.get("benchmark") or {}
+    if not isinstance(bench, dict):
+        bench = {}
+    # Backend owns grading, including absolute loss even when comparison is missing.
+    tone, label = LEVELS.get(str(signal.get("level")), LEVELS["판정 불가"])
+    return tone, label, bench
+
+
+def diagnosis_heading(number: str, title: str, description: str, target: str = "") -> None:
+    st.markdown(
+        f'<div class="fc-diagnosis-heading" id="{escape(target or "section-" + number)}"><span>{escape(number)}</span><div>'
+        f'<h2>{escape(title)}</h2><p>{escape(description)}</p></div></div>',
+        unsafe_allow_html=True,
+    )
+
+
+def benchmark_available(bench: dict, year) -> bool:
+    return (bench.get("status") == "available" and str(bench.get("reference_year")) == str(year)
+            and finite(bench.get("aggregate", bench.get("value"))) is not None and bool(bench.get("industry_code"))
+            and bench.get("mapping_status") in ("confirmed", "provisional"))
+
+
+def signal_html(signal: dict, year) -> str:
+    item = str(signal.get("item", "지표"))
+    tone, level, bench = benchmark_view(signal, year)
+    raw = signal.get("value")
+    value = "해당 없음" if signal.get("level") == "해당 없음" and raw is None else format_signal_value(item, raw)
+    number = finite(raw)
+    definitions = {
+        "부채비율": ("자기자본에 비해 얼마나 많은 부채를 보유하는지 나타냅니다.", "부채에는 대출금뿐 아니라 매입채무 등도 포함됩니다. 실제 상환 능력은 현금 보유액, 부채 만기, 영업활동으로 확보하는 현금 등을 함께 보아야 합니다.", "부채 증가 원인과 최근 변화, 본사의 현금 확보 상황을 확인하세요."),
+        "자본잠식": ("회사의 자기자본이 자본금보다 감소했는지 확인하는 지표입니다.", "자본총계는 자산에서 부채를 뺀 순자산입니다. 자본총계가 양수지만 자본금보다 작으면 부분자본잠식, 0 이하이면 완전자본잠식입니다. 잠식 없음이 전체 재무 상태의 안전을 뜻하지는 않습니다.", "최근 자본총계 변화와 손실 누적 여부를 확인하세요."),
+        "영업이익률": ("본업에서 매출 대비 얼마나 이익을 남기는지를 나타냅니다.", "이자비용과 법인세 등을 차감하기 전의 본업 수익성을 보여주며 개별 가맹점의 이익률과 다릅니다.", "수익성 변화가 일시적인지 지속적인지 확인하세요. 영업손실만으로 가맹점 지원 축소를 단정할 수 없습니다.")}
+    meaning, explanation, tip = definitions.get(item, ("", "", ""))
+    if item == "부채비율" and number is not None and number >= 0:
+        explanation = f"자기자본 100원당 부채 약 {number:,.2f}원이라는 의미입니다. " + explanation
+    if item == "영업이익률" and number is not None:
+        explanation = f"매출 100원당 약 {abs(number):,.2f}원의 {'영업손실' if number < 0 else '영업이익'}이 발생했다는 뜻입니다. " + explanation
+    comp = ""
+    if str(bench.get("reference_year")) == str(year) and bench.get("mapping_status") in ("confirmed", "provisional"):
+        for comparison_label, val in [("업종 종합값", bench.get("aggregate", bench.get("value") if bench.get("statistic") == "aggregate" else None)), ("업종 중위수", bench.get("median", bench.get("value") if bench.get("statistic") == "median" else None))]:
+            if finite(val) is not None:
+                comp += f'<p class="fc-fact">{comparison_label} <b>{escape(format_percent(val, 2))}</b></p>'
+    if item != "자본잠식" and signal.get("level") != "해당 없음" and not benchmark_available(bench, year):
+        comp += '<p class="fc-fact">판정용 비교 기준 확인 필요</p>'
+    if comp:
+        comp = f'<div class="fc-metric-comparisons">{comp}</div>'
+    rule_notes = {
+        "부채비율": "동일 연도 업종 종합값 이하이면 낮음, 초과하면 보통으로 분류합니다. 상대 비교만으로 높음을 부여하지 않습니다.",
+        "영업이익률": "영업손실이면 높음, 비적자이면 동일 연도 업종 종합값 이상은 낮음, 미만은 보통으로 분류합니다.",
+        "자본잠식": "잠식 없음은 낮음, 부분·완전자본잠식은 높음으로 분류합니다.",
+    }
+    rule = rule_notes.get(item, "")
+    if item in ("부채비율", "영업이익률"):
+        rule += " 중위수는 참고값이며 판정에는 사용하지 않습니다."
+    if signal.get("level") == "해당 없음":
+        rule = "계산 대상이 아닌 지표는 별도로 표시하며, 자본 상태를 함께 확인합니다."
+    elif signal.get("level") in ("자료 확인 필요", "판정 불가", "확인 필요"):
+        rule += " 필요한 자료가 없으면 임의로 등급을 부여하지 않습니다."
+    rule_html = f'<p class="fc-metric-note"><b>적용 기준:</b> {escape(rule)}</p>' if rule else ""
+    return f'<article class="fc-report-metric"><div><h3>{escape(item)}</h3><div class="fc-value">{escape(value)}</div><p class="fc-metric-level">검토 필요도 <span class="fc-level {tone}">{escape(level)}</span></p>{comp}</div><div class="fc-report-copy"><h4>{escape(meaning)}</h4><p>{escape(explanation)}</p><p class="fc-metric-note"><b>판정 근거:</b> {escape(signal.get("reason") or "자료 확인 필요")}</p>{rule_html}<div class="fc-review-tip"><b>가맹점주라면 무엇을 확인해야 할까요?</b><p>{escape(tip)}</p></div></div></article>'
+
+
+def show_signal(signal: dict, year) -> None:
+    st.markdown(signal_html(signal, year), unsafe_allow_html=True)
+
+
+def mapping_label(value):
+    return {"provisional": "잠정 매핑", "confirmed": "프로젝트 매핑 확인", "unmapped": "미매핑"}.get(str(value), value or "확인 필요")
+
+
+def benchmark_details(signals, year):
+    fields = [("industry_name", "적용 업종"), ("industry_code", "업종 코드"),
+              ("mapping_status", "매핑 상태"), ("reference_year", "적용 업종 기준연도"),
+              ("mapping_basis_year", "업종 매핑 기준연도"),
+              ("source_name", "자료명"), ("source_file", "종합값 원자료"),
+              ("pdf_page", "PDF 페이지"), ("source_url", "종합값 원자료 주소"),
+              ("note", "유의사항"), ("source_note", "종합값 출처 비고")]
+    benches = [benchmark_view(signals.get(item, {"item": item}), year)[2] for item in ("부채비율", "영업이익률")]
+    common, different = [], []
+    for field, label in fields:
+        values = [b.get(field) for b in benches]
+        if all(v is None or str(v) == "" for v in values):
+            continue
+        values = [str(mapping_label(v) if field == "mapping_status" else v) if v is not None and str(v) != "" else "확인 필요" for v in values]
+        if values[0] == values[1]:
+            common.append((label, values[0]))
+        else:
+            different.append((label, *values))
+    return benches, common, different
+
+
+def render_report_table(frame: pd.DataFrame) -> None:
+    """One escaped, read-only table renderer for all report tables."""
+    headers = "".join(f'<th scope="col">{escape(col)}</th>' for col in frame.columns)
+    rows = "".join(
+        '<tr>' + ''.join(f'<td>{escape(value) if not (pd.api.types.is_scalar(value) and pd.isna(value)) else "확인 필요"}</td>' for value in row) + '</tr>'
+        for row in frame.itertuples(index=False, name=None)
+    )
+    st.markdown(f'<div class="fc-table-wrap"><table class="fc-data-table"><thead><tr>{headers}</tr></thead><tbody>{rows}</tbody></table></div>', unsafe_allow_html=True)
+
+
+def detail_rows(rows):
+    if rows:
+        render_report_table(pd.DataFrame(rows, columns=["항목", "내용"]))
+
+
+def show_benchmark_sources(signals: dict, year) -> None:
+    with st.container(key="benchmark_sources"):
+        st.markdown('<h3 class="fc-h3 fc-source-title">업종 비교 기준의 상세 출처</h3>', unsafe_allow_html=True)
+        benches, common, different = benchmark_details(signals, year)
+        for item, bench in zip(("부채비율", "영업이익률"), benches):
+            if not benchmark_available(bench, year):
+                st.caption(f"{item}: 동일 연도 비교 자료 또는 업종 매핑 확인 필요")
+        if common:
+            if different:
+                st.markdown('<h4 class="fc-detail-heading">공통 적용 자료</h4>', unsafe_allow_html=True)
+            detail_rows(common)
+        if different:
+            st.markdown('<h4 class="fc-detail-heading">지표별로 다른 자료</h4>', unsafe_allow_html=True)
+            render_report_table(pd.DataFrame(different, columns=["항목", "부채비율", "영업이익률"]))
+        if not common and not different:
+            st.caption("제공된 비교 기준 출처가 없습니다.")
+        if any(finite(bench.get("median")) is not None for bench in benches):
+            st.caption("중위수는 참고값이며, 위 원자료 정보는 종합값에 대한 출처입니다. 중위수의 별도 출처 정보는 기준자료에서 확인해야 합니다.")
+
+
+def report_toc(title, items):
+    links = ''.join(f'<a href="#{escape(anchor)}"><span>{escape(num)}</span><b>{escape(label)}</b><span>↓</span></a>' for anchor, num, label in items)
+    st.markdown(f'<nav class="fc-report-toc"><h3>{escape(title)}</h3>{links}<small>항목을 선택하면 해당 내용으로 이동합니다.</small></nav>', unsafe_allow_html=True)
+
+
+def anchor(name):
+    st.markdown(f'<div id="{escape(name)}" class="fc-scroll-anchor"></div>', unsafe_allow_html=True)
+
+
+def questions(items, title="본사에 확인해 보세요"):
+    if not items:
+        return
+    st.markdown(f'<div class="fc-question-box"><h3>{escape(title)}</h3>' + '<ul>' + ''.join(f'<li>{escape(q)}</li>' for q in items) + '</ul>' + '</div>', unsafe_allow_html=True)
+
+
+def default_source_table(year, diagnosis=None):
+    selected_year = f"{year}년" if year is not None else "확인 필요"
+    diagnosis = diagnosis or {}
+    # run_brand_diagnosis returns document text only from the selected year.
+    # Presence indicates a source, not successful LLM extraction.
+    def document_year(key):
+        value = diagnosis.get(key)
+        return selected_year if isinstance(value, str) and value.strip() else "개별 자료 확인 필요"
+    return pd.DataFrame([
+        ["본사 재무 상태", "재무제표", selected_year],
+        ["업종 비교 기준", "한국은행 기업경영분석", "아래 상세 출처 참조"],
+        ["계약 현황", "정보공개서", selected_year],
+        ["문서 검토", "감사보고서 주석", document_year("audit_text")],
+        ["문서 검토", "정보공개서 계약 조항", document_year("clause_text")],
+    ], columns=["분석 항목", "자료 유형", "기준연도"])
+
+
+def classify_document_flags(flags):
+    """문서 확인 항목을 UI 표시 목적에 따라 분류한다."""
+    transactions = []
+    findings = []
+    notices = []
+
+    status_labels = (
+        "특수관계자 거래 추출 결과 없음",
+        "특수관계자 거래 추출 부분 실패",
+        "특수관계자 거래 추출 확인 필요",
+        "특수관계자 거래 추출 실패",
+        "감사보고서 주석 원문 없음",
+        "감사보고서 주석 자료 누락",
+        "불리한 조항 추출 결과 없음",
+        "불리한 조항 추출 확인 필요",
+        "불리한 계약 조항 추출 실패",
+        "정보공개서 계약 조항 원문 없음",
+        "정보공개서 계약 조항 자료 누락",
+        "원문 근거가 확인되지 않아 제외된 추출 결과",
+        "문서 교차 점검 실패",
+    )
+
+    for flag in flags:
+        if not isinstance(flag, dict):
+            continue
+
+        issue = str(flag.get("issue") or "")
+
+        # 내부 검증 오류는 사용자 화면에 표시하지 않는다.
+        # 전체 실패 건수는 부분 실패 안내에서 확인할 수 있다.
+        if issue == "특수관계자 거래 항목 추출 오류":
+            continue
+
+        if issue.startswith("특수관계자 거래 확인:"):
+            transactions.append(flag)
+
+        elif issue.startswith(status_labels):
+            notices.append(flag)
+
+        else:
+            findings.append(flag)
+
+    return transactions, findings, notices
+
+
+
+# UI document layout v2: grouped evidence and comparison cards
+def _document_evidence(entries):
+    """Render evidence in one HTML block; all document text is escaped."""
+    st.markdown(
+        '<div class="fc-evidence-list">'
+        + ''.join(
+            '<div class="fc-evidence-entry">'
+            f'<h4>{escape(title)}</h4>'
+            f'<p>{escape(body)}</p></div>'
+            for title, body in entries
+        )
+        + '</div>',
+        unsafe_allow_html=True,
+    )
+
+
+def _extract_quoted_party(issue: str) -> str:
+    import re
+    match = re.search(r"'([^']+)'", issue) or re.search(r'"([^"]+)"', issue)
+    return match.group(1).strip() if match else ""
+
+
+def _comparison_group_meta(issue: str, evidence: str = ""):
+    """Return a stable grouping key and user-facing copy for document comparison flags."""
+    if "가 제공된 정보공개서 거래에서 확인되지 않습니다" in issue:
+        return {
+            "kind": "document_comparison",
+            "group_key": "audit_only_party",
+            "category": "문서 비교",
+            "title": "정보공개서에서 확인되지 않은 거래처",
+            "description": (
+                "감사보고서에는 나타나지만 제공된 정보공개서에서는 같은 거래처가 "
+                "확인되지 않았습니다. 문서의 기준 기간, 집계 범위, 기재 방식 차이로 "
+                "생길 수 있으므로 실제로 어떤 거래를 뜻하는지 확인이 필요합니다."
+            ),
+            "questions": [
+                "두 문서가 같은 기준연도와 같은 거래 범위를 설명하고 있나요?",
+                "해당 거래가 가맹점의 상품 공급가격, 물류비, 로열티에 영향을 미치나요?",
+            ],
+        }
+    if "가 감사보고서 거래에서 확인되지 않습니다" in issue:
+        return {
+            "kind": "document_comparison",
+            "group_key": "disclosure_only_party",
+            "category": "문서 비교",
+            "title": "감사보고서에서 확인되지 않은 거래처",
+            "description": (
+                "정보공개서에는 나타나지만 감사보고서에서는 같은 거래처가 "
+                "확인되지 않았습니다. 두 문서의 공시 목적과 집계 단위가 다른지, "
+                "또는 다른 이름으로 기재된 것은 아닌지 확인이 필요합니다."
+            ),
+            "questions": [
+                "같은 거래처가 다른 이름이나 묶음 항목으로 기재된 것은 아닌가요?",
+                "가맹점 비용 구조에 직접 연결되는 거래인지 설명받을 수 있나요?",
+            ],
+        }
+    if "거래의 거래 유형 값" in issue and "다릅니다" in issue:
+        return {
+            "kind": "document_comparison",
+            "group_key": "transaction_type_mismatch",
+            "category": "문서 비교",
+            "title": "공개 문서 간 거래 유형 표기 차이",
+            "description": (
+                "같은 거래의 거래 유형이 두 문서에서 다르게 적혀 있습니다. "
+                "표현 방식의 차이일 수도 있지만, 어떤 비용·공급 관계를 뜻하는지 "
+                "가맹점주 입장에서 이해할 수 있도록 확인하는 편이 좋습니다."
+            ),
+            "questions": [
+                "두 문서가 말하는 거래 유형은 실제로 같은 거래를 뜻하나요?",
+                "이 거래 유형이 가맹점의 공급 조건이나 로열티 구조에 어떤 영향을 주나요?",
+            ],
+        }
+    if "거래의 금액 값" in issue and "다릅니다" in issue:
+        return {
+            "kind": "document_comparison",
+            "group_key": "amount_mismatch",
+            "category": "문서 비교",
+            "title": "공개 문서 간 거래 금액 표기 차이",
+            "description": (
+                "같은 거래의 금액 표기가 두 문서에서 다르게 나타납니다. "
+                "비공개 처리, 단위 차이, 기준 기간 차이 때문일 수 있으므로 "
+                "실제 거래 규모와 공시 기준을 확인해 두는 것이 좋습니다."
+            ),
+            "questions": [
+                "금액 차이가 비공개 처리, 단위 차이, 기간 차이 중 무엇 때문인가요?",
+                "이 거래 규모가 가맹점 공급가격이나 본사 수익구조와 연결되나요?",
+            ],
+        }
+    if "거래의 관계 값" in issue and "다릅니다" in issue:
+        return {
+            "kind": "document_comparison",
+            "group_key": "relationship_mismatch",
+            "category": "문서 비교",
+            "title": "공개 문서 간 특수관계 유형 표기 차이",
+            "description": (
+                "같은 거래 상대방의 관계 표기가 두 문서에서 다릅니다. "
+                "지배기업·종속기업·기타 특수관계자 구분은 거래 구조를 이해하는 데 도움이 되므로 "
+                "공시 기준을 함께 확인하는 편이 좋습니다."
+            ),
+            "questions": [
+                "해당 거래 상대방의 관계 구분이 문서마다 왜 다른가요?",
+                "이 관계가 가맹점 공급 체계나 비용 부담에 영향을 주나요?",
+            ],
+        }
+    return {
+        "kind": "document_comparison",
+        "group_key": f"other::{issue}",
+        "category": "문서 비교",
+        "title": "공개 문서 간 거래 정보 비교",
+        "description": (
+            "감사보고서와 정보공개서의 거래 정보를 비교한 결과, "
+            "추가 설명이 필요한 차이가 확인되었습니다."
+        ),
+        "questions": [
+            "두 문서가 같은 기준과 범위의 거래를 설명하고 있나요?",
+        ],
+    }
+
+
+CLAUSE_QUESTIONS = {
+    "필수품목·구매 강제": ["반드시 지정 업체에서 구매해야 하는 품목과 가격 변경 기준은 무엇인가요?", "다른 공급업체 이용이나 지정 외 상품 판매가 허용되는 예외는 무엇인가요?", "구매·판매 제한을 위반하면 어떤 절차와 제재가 적용되나요?"],
+    "위약금·손해배상": ["위약금과 손해배상액은 어떤 기준으로 산정되나요?", "계약 중도 종료 시 부담하는 비용과 예외 조건은 무엇인가요?"],
+    "계약 해지·갱신": ["계약 해지 사유와 시정 기회는 어떻게 규정되어 있나요?", "갱신 거절 조건과 통지 절차는 무엇인가요?"],
+    "영업지역": ["보호되는 영업지역의 범위와 인근 신규 출점 기준은 무엇인가요?"],
+    "광고·판촉비 분담": ["광고·판촉비 분담 비율과 사전 동의 및 정산 기준은 무엇인가요?"],
+    "기타": ["해당 조항의 적용 범위와 가맹점주가 부담하는 의무는 무엇인가요?"],
+}
+
+
+def _clause_parts(flag):
+    issue = str(flag.get("issue") or "")
+    if not issue.startswith("점주 확인 조항:"):
+        return None
+    body = issue.removeprefix("점주 확인 조항:").strip()
+    for category in CLAUSE_QUESTIONS:
+        if body == category:
+            return category, str(flag.get("explanation") or flag.get("reason") or "")
+        for sep in (" — ", " – ", " - ", ": "):
+            if body.startswith(category + sep):
+                return category, body[len(category + sep):].strip()
+    # Preserve unfamiliar backend wording instead of silently assigning it to a category.
+    return "기타", body
+
+
+def _finding_heading(index, category, title):
+    st.markdown(
+        '<div class="fc-finding-heading fc-finding-heading-inline">'
+        f'<span class="fc-finding-category">{escape(category)}</span>'
+        f'<h3><span class="fc-finding-index">3.{index}</span> {escape(title)}</h3></div>',
+        unsafe_allow_html=True,
+    )
+
+
+def _clause_evidence(flag):
+    quote = str(flag.get("quote") or "").strip()
+    evidence = str(flag.get("evidence") or "").strip()
+    if evidence.startswith("원문 인용:"):
+        extracted = evidence.removeprefix("원문 인용:").strip()
+        if not quote:
+            quote = extracted
+        if extracted == quote:
+            evidence = ""
+    if evidence == quote:
+        evidence = ""
+    return evidence, quote
+
+
+def show_contract_clause_group(group, index):
+    category = group["category"]
+    items = group["items"]
+    qs = list(CLAUSE_QUESTIONS.get(category, CLAUSE_QUESTIONS["기타"]))
+    with st.container(key=f"document_card_{index}", border=True):
+        _finding_heading(index, "계약 조건", category)
+        st.caption(f"확인 포인트 {len(items)}건 · 아래 설명은 자동 분석 결과이며 번호는 계약서의 조항 번호가 아닙니다.")
+        for n, flag in enumerate(items, 1):
+            _, reason = _clause_parts(flag)
+            evidence, quote = _clause_evidence(flag)
+            explanation = str(flag.get("explanation") or "").strip()
+            parts = list(dict.fromkeys(v for v in (reason, explanation) if v))
+            # Keep the explanation and its evidence in one block to avoid
+            # excessive spacing between separate Streamlit elements.
+            evidence_html = "".join(
+                '<div class="fc-clause-source">'
+                f'<span>{escape(label)}</span>'
+                f'<p>{escape(value)}</p></div>'
+                for label, value in (("추가 근거", evidence), ("원문 인용", quote))
+                if value
+            )
+            st.markdown(
+                '<div class="fc-clause-item">'
+                f'<h4>확인 포인트 {n}</h4>'
+                + ''.join(f'<p>{escape(v)}</p>' for v in parts)
+                + ('<p>원문을 통해 적용 조건을 확인해 주세요.</p>' if not parts else '')
+                + (f'<div class="fc-clause-sources">{evidence_html}</div>' if evidence_html else '')
+                + '</div>', unsafe_allow_html=True,
+            )
+            if isinstance(flag.get("questions"), list):
+                qs.extend(q.strip() for q in flag["questions"] if isinstance(q, str) and q.strip())
+        questions(list(dict.fromkeys(qs)))
+        st.caption("조항의 실제 적용 범위와 적법성은 전체 계약서 및 관련 자료를 통해 별도로 확인해야 합니다.")
+
+
+def group_document_findings(findings):
+    """Group comparison findings by issue type so the UI avoids near-duplicate cards."""
+    result = []
+    comparison_groups = {}
+    clause_groups = {}
+
+    for flag in findings:
+        issue = str(flag.get("issue") or "")
+        evidence = str(flag.get("evidence") or "")
+        clause = _clause_parts(flag)
+        if clause is not None:
+            category, _ = clause
+            if category not in clause_groups:
+                clause_groups[category] = {"kind": "contract_clause_group", "category": category, "items": []}
+                result.append(clause_groups[category])
+            clause_groups[category]["items"].append(flag)
+        elif "감사보고서" in issue and "정보공개서" in issue:
+            meta = _comparison_group_meta(issue, evidence)
+            key = meta["group_key"]
+            if key not in comparison_groups:
+                comparison_groups[key] = {**meta, "items": []}
+                result.append(comparison_groups[key])
+            comparison_groups[key]["items"].append(flag)
+        else:
+            result.append(flag)
+    return result
+
+
+def _comparison_detail(item):
+    """Read current comparison flags into user-facing structured rows."""
+    import ast
+    import re
+
+    issue = str(item.get("issue") or "거래 정보 확인")
+    evidence = str(item.get("evidence") or "")
+    party = _extract_quoted_party(issue)
+    field_labels = {
+        "transaction_type": "거래 유형",
+        "amount": "거래 금액",
+        "relationship": "특수관계 유형",
+        "related_party": "거래 상대방",
+    }
+
+    if "가 제공된 정보공개서 거래에서 확인되지 않습니다" in issue:
+        return {
+            "party": party or "확인 필요",
+            "label": "거래 상대방",
+            "audit": party or "확인됨",
+            "disclosure": "확인되지 않음",
+            "status": "감사보고서에는 있으나 정보공개서에서는 같은 거래처를 찾지 못함",
+        }
+    if "가 감사보고서 거래에서 확인되지 않습니다" in issue:
+        return {
+            "party": party or "확인 필요",
+            "label": "거래 상대방",
+            "audit": "확인되지 않음",
+            "disclosure": party or "확인됨",
+            "status": "정보공개서에는 있으나 감사보고서에서는 같은 거래처를 찾지 못함",
+        }
+
+    details = evidence.split("; 원문 인용:", 1)[0]
+    match = re.fullmatch(r"감사보고서: (\w+)=(.+?); 정보공개서: (\w+)=(.+)", details)
+    if match and match.group(1) == match.group(3):
+        field = match.group(1)
+        try:
+            left, right = ast.literal_eval(match.group(2)), ast.literal_eval(match.group(4))
+        except (ValueError, SyntaxError):
+            left = right = None
+        left_text = str(left).strip() if left is not None else "미기재"
+        right_text = str(right).strip() if right is not None else "미기재"
+        missing = {"", "-", "—", "비공개", "미공개", "미기재", "확인 필요", "None"}
+        if left_text in missing or right_text in missing:
+            status = "한쪽 문서에 값이 없어 직접 비교하기 어려움"
+        elif field == "transaction_type":
+            status = "거래 유형의 표현 또는 분류 기준 차이 확인 필요"
+        elif field == "amount":
+            status = "거래 금액의 단위·기간·비공개 여부 확인 필요"
+        elif field == "relationship":
+            status = "특수관계 구분 기준 확인 필요"
+        else:
+            status = "기재 내용 비교 확인 필요"
+        return {
+            "party": party or "확인 필요",
+            "label": field_labels.get(field, "거래 정보"),
+            "audit": left_text or "미기재",
+            "disclosure": right_text or "미기재",
+            "status": status,
+        }
+
+    return {
+        "party": party or "확인 필요",
+        "label": "확인 사항",
+        "audit": "자료 확인 필요",
+        "disclosure": "자료 확인 필요",
+        "status": issue,
+    }
+
+
+def show_document_comparison(group, index):
+    items = group["items"]
+    title = group.get("title") or "공개 문서 간 거래 정보 비교"
+    description = group.get("description") or "추가 확인이 필요한 거래 정보 차이를 정리했습니다."
+    parties = []
+    rows = []
+    qs = list(group.get("questions") or [])
+
+    for item in items:
+        record = _comparison_detail(item)
+        parties.append(record["party"])
+        rows.append({
+            "거래 상대방": record["party"],
+            "비교 항목": record["label"],
+            "감사보고서": record["audit"],
+            "정보공개서": record["disclosure"],
+            "확인 사항": record["status"],
+        })
+        if isinstance(item.get("questions"), list):
+            qs.extend(q for q in item["questions"] if isinstance(q, str) and q.strip())
+
+    parties = list(dict.fromkeys(p for p in parties if p and p != "확인 필요"))
+    if parties:
+        description += "\n\n대상 거래처: " + ", ".join(parties)
+
+    with st.container(key=f"document_card_{index}", border=True):
+        _finding_heading(index, "문서 비교", title)
+        plain(description)
+        render_report_table(pd.DataFrame(rows).drop_duplicates())
+        st.caption("자동 비교 결과이며 실제 거래의 불일치, 위법성 또는 기업 위험을 확정하지 않습니다.")
+        if qs:
+            questions(list(dict.fromkeys(qs)))
+        with st.expander("분석 근거 및 문서 원문"):
+            _document_evidence([
+                (
+                    str(item.get("issue") or "거래 정보 확인"),
+                    "\n".join(
+                        dict.fromkeys(
+                            str(v) for v in (item.get("evidence"), item.get("quote")) if v
+                        )
+                    ),
+                )
+                for item in items
+            ])
+
+
+def show_related_party_transactions(flags):
+    if not flags:
+        return
+
+    st.markdown(
+        '<h3 class="fc-document-group-title">'
+        '특수관계자 거래 현황</h3>',
+        unsafe_allow_html=True,
+    )
+
+    plain(
+        "이 표는 공개 문서에서 확인된 본사와 관계회사 간 거래를 먼저 정리한 것입니다. "
+        "거래가 있다는 사실만으로 재무상 위험이나 불공정 거래를 뜻하지는 않습니다. "
+        "다만 이런 거래가 원재료 공급, 필수품목 구매, 물류, 로열티 정산과 연결되면 "
+        "가맹점의 비용 부담이나 운영 조건에 영향을 줄 수 있어 내용을 확인해 볼 필요가 있습니다. "
+        "아래 '주요 확인 사항'은 이 거래 정보 중 문서끼리 차이가 있거나 추가 설명이 필요한 부분을 따로 정리한 영역입니다."
+    )
+
+    rows = []
+    for flag in flags:
+        issue = str(flag.get("issue") or "")
+        party = issue.partition(":")[2].strip()
+        evidence = str(flag.get("evidence") or "")
+        details, _, _ = evidence.partition("; 원문:")
+        parts = details.split(" · ", 2)
+        if len(parts) == 3:
+            relationship, transaction_type, amount = parts
+        else:
+            relationship = transaction_type = amount = ""
+        amount_text = amount.strip() or "확인 필요"
+        if amount_text == "확인 필요":
+            amount_text = "-"
+        rows.append({
+            "거래 상대방": party or "확인 필요",
+            "관계": relationship.strip() or "확인 필요",
+            "거래 유형": transaction_type.strip() or "확인 필요",
+            "금액(원문 표기)": amount_text,
+        })
+
+    render_report_table(pd.DataFrame(rows))
+    st.caption(
+        "추출된 금액은 문서 원문의 표기를 사용합니다. 정확한 금액 단위와 거래 기간은 원문에서 확인해 주세요."
+    )
+
+    st.markdown(
+        '<div class="fc-document-guide">'
+        '<h4>왜 확인하나요?</h4>'
+        '<ul>'
+        '<li>본사와 관계회사 간 거래가 가맹점의 공급가격, 필수품목 구매처, 물류비, 로열티 산정과 연결될 수 있습니다.</li>'
+        '<li>가맹점주 입장에서는 거래 자체보다, 그 결과로 비용 부담이나 운영 조건이 달라지는지 확인하는 것이 중요합니다.</li>'
+        '<li>따라서 본사에 거래의 내용과 가맹점 적용 여부를 함께 설명받아 두는 편이 좋습니다.</li>'
+        '</ul></div>',
+        unsafe_allow_html=True,
+    )
+
+    with st.expander("거래 분석 근거 및 문서 원문"):
+        entries = []
+        for flag in flags:
+            party = str(flag.get("issue") or "").partition(":")[2].strip()
+            evidence = str(flag.get("evidence") or "")
+            _, separator, original = evidence.partition("; 원문:")
+            quote = (flag.get("quote") or (original.strip() if separator else evidence) or "자료 확인 필요")
+            entries.append((party or "거래 상대방 확인 필요", str(quote)))
+        _document_evidence(entries)
+
+
+def show_document_finding(flag, index):
+    issue = str(flag.get("issue") or "확인 필요")
+    evidence = str(flag.get("evidence") or "")
+    explanation = str(flag.get("explanation") or "")
+    quote = str(flag.get("quote") or "")
+
+    qs = flag.get("questions")
+    if not isinstance(qs, list):
+        qs = []
+
+    if issue.startswith("점주 확인 조항:"):
+        category = "계약 조건"
+        title = issue.removeprefix("점주 확인 조항:").strip()
+        description = explanation or (
+            "해당 계약 조건이 실제 가맹점 운영에 "
+            "어떻게 적용되는지 확인이 필요합니다."
+        )
+
+        if not qs:
+            qs = [
+                "이 계약 조항은 어떤 경우에 적용되나요?",
+                "가맹점주가 추가로 부담해야 하는 비용이나 "
+                "의무가 있나요?",
+            ]
+
+    elif "감사보고서" in issue and "정보공개서" in issue:
+        category = "문서 비교"
+        title = issue
+
+        description = (
+            "감사보고서와 정보공개서에서 거래 정보가 "
+            "동일하게 확인되지 않았습니다. "
+            "공시 목적, 거래 범위, 비공개 여부 등에 따라 "
+            "차이가 발생할 수 있습니다."
+        )
+
+        if not qs:
+            qs = [
+                "두 문서의 거래 정보는 동일한 기간과 "
+                "범위의 거래를 설명하고 있나요?",
+            ]
+
+    else:
+        category = "문서 확인"
+        title = issue
+        description = explanation or evidence or "자료 확인 필요"
+
+    with st.container(
+        key=f"document_card_{index}",
+        border=True,
+    ):
+        _finding_heading(index, category, title)
+        plain(description)
+
+        if qs:
+            questions(qs)
+
+        if evidence or quote:
+            with st.expander("분석 근거 및 문서 원문"):
+                entries = []
+                if category == "문서 비교":
+                    entries.append(("자동 비교 결과", issue))
+                if evidence:
+                    entries.append(("분석 근거", evidence))
+                if quote and quote != evidence:
+                    entries.append(("원문 인용", quote))
+                _document_evidence(entries)
+
+
+def show_document_notices(notices):
+    messages = []
+
+    for flag in notices:
+        issue = str(flag.get("issue") or "")
+        evidence = str(flag.get("evidence") or "")
+
+        if issue.startswith("특수관계자 거래 추출 부분 실패"):
+            messages.append(
+                "특수관계자 거래 중 일부 추출 결과의 원문 근거를 확인하지 못했습니다. "
+                + evidence
+            )
+        elif "추출 결과 없음" in issue:
+            messages.append(
+                f"{issue}. 확인된 항목이 없다는 것이 문서 전체에 문제가 없음을 의미하지는 않습니다."
+            )
+        elif "자료 누락" in issue or "원문 없음" in issue:
+            messages.append(
+                f"{issue}. 관련 문서 분석을 수행하지 못했습니다."
+            )
+        elif issue.startswith("원문 근거가 확인되지 않아 제외된 추출 결과"):
+            messages.append(
+                "원문 근거를 확인하지 못한 일부 계약 조항 추출 결과를 분석 대상에서 제외했습니다."
+            )
+        else:
+            label = issue.split(" (")[0]
+            messages.append(
+                f"{label}: 자동 분석 또는 검증을 완료하지 못했습니다. 관련 원문을 확인해 주세요."
+            )
+
+    messages = list(dict.fromkeys(messages))
+    if not messages:
+        return
+
+    st.markdown(
+        '<div class="fc-analysis-notice fc-limit-notice" role="note">'
+        '<h3>문서 분석의 한계</h3>'
+        '<ul class="fc-analysis-notice-list">'
+        + "".join(f"<li>{escape(message)}</li>" for message in messages)
+        + '</ul>'
+        '<p class="fc-analysis-notice-foot">이는 서비스의 분석 범위에 관한 안내이며, 기업의 재무상 위험을 의미하지 않습니다.</p>'
+        '</div>', unsafe_allow_html=True,
+    )
+
+
+def show_analysis_warnings(warnings) -> None:
+    """Display all source and reference-year notices in one warning panel."""
+    messages = list(dict.fromkeys(
+        str(w).strip() for w in warnings if w is not None and str(w).strip()
+    ))
+    if not messages:
+        return
+    st.markdown(
+        '<div class="fc-analysis-notice" role="note">'
+        f'<h3>분석 자료 확인 사항 ({len(messages)}건)</h3>'
+        '<p>분석에 사용된 자료 및 비교 기준에 관한 주의사항입니다.</p>'
+        '<ul class="fc-analysis-notice-list">'
+        + ''.join(f'<li>{escape(message)}</li>' for message in messages)
+        + '</ul>'
+        '<p class="fc-analysis-notice-foot">기업 자체의 위험 판정과는 구분하여 확인해 주세요.</p>'
+        '</div>',
+        unsafe_allow_html=True,
+    )
+
+
+def show_diagnosis(diagnosis: dict, available: dict) -> None:
+    year = diagnosis["year"]
+    signals = {x.get("item"): x for x in diagnosis.get("signals", []) if isinstance(x, dict)}
+    level = diagnosis.get("overall_level") or diagnosis.get("overall_review_priority") or "자료 확인 필요"
+    tone, label = LEVELS.get(str(level), ("unknown", "자료 확인 필요"))
+    reasons = [x.get("reason") 
+               or f'{x.get("item")}: 판정 근거 확인 필요'
+               for x in signals.values()
+               if x.get("item") in ("부채비율", "영업이익률", "자본잠식")
+               and x.get("level") in ("보통", "높음")
+               ]
+    with st.container(key="diagnosis_summary_group"):
+        st.markdown(f'<div id="diagnosis-summary" class="fc-report-summary fc-summary-grid"><div><h3>종합 검토 필요도</h3><span class="fc-level {tone}">{escape(label)}</span></div><div><h3>핵심 확인 사항</h3>' + ''.join(f'<p>{escape(r)}</p>' for r in (reasons or [diagnosis.get("overall_reason") or "종합 판정의 세부 근거를 확인해 주세요."])) + '</div></div>', unsafe_allow_html=True)
+        priority = diagnosis.get("review_priority") or {}
+        st.caption(priority.get("notice") or "검토 필요도는 프로젝트 내부 참고 기준이며 공식 신용등급이 아닙니다.")
+    warnings = list(dict.fromkeys([*diagnosis.get("warnings", []), *diagnosis.get("freshness", [])]))
+    notices = list(warnings)
+    if priority.get("data_check_needed") is True:
+        notices.insert(0, "일부 재무 지표 또는 업종 비교 자료는 추가 확인이 필요합니다. 확인된 검토 필요도와 별개로 자료를 확인해 주세요.")
+    show_analysis_warnings(notices)
+    # Route the new pipeline's duplicated metadata flags to their existing
+    # report sections. Keep every original flag in the backend result for LLM.
+    contract_flags, document_flags = [], []
+    for flag in diagnosis.get("review_flags", []):
+        issue, evidence = flag.get("issue"), flag.get("evidence")
+        simple = not any(flag.get(k) for k in ("quote", "questions", "explanation"))
+        if simple and issue in ("업종 기준자료 확인", "기준연도 최신성 확인") and evidence in warnings:
+            continue  # already displayed verbatim above
+        if simple and issue == "계약 종료율 확인":
+            contract_flags.append(flag)
+        else:
+            document_flags.append(flag)
+    report_toc("보고서 목차", [("diagnosis-summary", "—", "핵심 진단 요약"), ("financials", "01", "본사의 재무 상태"), ("contracts", "02", "가맹점 계약 현황"), ("findings", "03", "가맹점주가 확인해야 할 사항"), ("sources", "04", "자료 출처와 분석 범위")])
+    with st.container(key="diagnosis_financial"):
+        diagnosis_heading("01", "본사의 재무 상태", "지표의 의미, 실제 수치, 비교 기준과 확인 사항을 살펴봅니다.", target="financials")
+        for item in ("부채비율", "자본잠식", "영업이익률"):
+            show_signal(signals.get(item, {"item": item}), year)
+        with st.container(key="benchmark_guide"):
+            with st.expander("비교 업종과 검토 필요도는 어떻게 정하나요?"):
+                st.markdown('<h4 class="fc-detail-heading">비교 업종 선정</h4>', unsafe_allow_html=True)
+                plain("가맹본부의 실제 사업과 수익구조를 바탕으로 비교 업종을 선정합니다. 프로젝트 자체 매핑이며 한국은행의 공식 개별 법인 분류가 아닙니다.")
+                benches, common, different = benchmark_details(signals, year)
+                mapping_fields = {"적용 업종", "업종 코드", "매핑 상태", "적용 업종 기준연도", "업종 매핑 기준연도"}
+                detail_rows([(k,v) for k,v in common if k in mapping_fields])
+                mapping_diff = [row for row in different if row[0] in mapping_fields]
+                if mapping_diff:
+                    render_report_table(pd.DataFrame(mapping_diff, columns=["항목", "부채비율", "영업이익률"]))
+                st.markdown('<h4 class="fc-detail-heading">업종 종합값과 중위수</h4>', unsafe_allow_html=True)
+                detail_rows([("종합값", "업종의 재무제표 합산값으로 계산한 비율입니다. 검토 필요도 판정에 사용합니다."), ("중위수", "개별 기업의 재무비율을 순서대로 나열했을 때 가운데에 해당하는 값입니다. 비교용 참고값입니다.")])
+                st.markdown('<h4 class="fc-detail-heading">검토 필요도 판정 기준</h4>', unsafe_allow_html=True)
+                render_report_table(pd.DataFrame([['부채비율','종합값 이하','종합값 초과','—'],['자본잠식','잠식 없음','—','부분·완전잠식'],['영업이익률','비적자 및 종합값 이상','비적자 및 종합값 미만','영업손실']], columns=['지표','낮음','보통','높음']))
+                plain("종합 검토 필요도는 개별 재무 지표의 판정을 종합합니다. 일부 자료가 없더라도 확인된 높음·보통 판정을 유지하며, 자료가 부족하면 낮음으로 추정하지 않습니다. 계약 해지·종료 비율은 판정에서 제외합니다.")
+                st.markdown('<p class="fc-source-hint">상세 자료명과 출처는 <a href="#sources">04. 자료 출처와 분석 범위</a>에서 확인하세요.</p>', unsafe_allow_html=True)
+    with st.container(key="diagnosis_contract"):
+        diagnosis_heading("02", "가맹점 계약 현황", "계약 해지 및 종료 현황을 사실값으로 확인합니다.", target="contracts")
+        term = signals.get("계약 해지·종료 비율") or signals.get("계약 해지율") or {}
+        disc = diagnosis.get("disc_row") or {}
+        values = [("해지·종료 비율", format_percent(term.get("value", diagnosis.get("termination_rate")), 2))]
+        for key, title, unit in (("stores_begin","연초 가맹점","개"),("contract_terminated","계약 해지","건"),("contract_ended","계약 종료","건")):
+            n = finite(disc.get(key)); values.append((title, f"{n:,.0f}{unit}" if n is not None and n >= 0 else "확인 필요"))
+        stat_strip(values)
+        st.markdown('<div class="fc-contract-note"><p><b>산식:</b> (계약 해지 + 종료) ÷ 연초 가맹점 수 × 100</p><p>해지·종료 비율은 폐업률이나 창업 실패율과 동일하지 않으며, 공인 비교 기준이 없어 종합 검토 필요도에 반영하지 않습니다. 계약 해지·종료 사유를 별도로 확인해 주세요.</p></div>', unsafe_allow_html=True)
+        if finite(term.get("value", diagnosis.get("termination_rate"))) is None:
+            for flag in contract_flags:
+                plain(flag.get("evidence") or "계약 해지·종료 자료를 확인해 주세요.")
+    with st.container(key="diagnosis_documents"):
+        diagnosis_heading(
+            "03",
+            "가맹점주가 확인해야 할 사항",
+            "공개 문서를 바탕으로 거래 현황과 추가 확인이 "
+            "필요한 계약 조건을 살펴봅니다.",
+            target="findings",
+        )
+
+        transactions, findings, notices = classify_document_flags(
+            document_flags
+        )
+
+        if transactions:
+            show_related_party_transactions(transactions)
+
+        st.markdown(
+            '<h3 class="fc-document-group-title">'
+            '주요 확인 사항</h3>',
+            unsafe_allow_html=True,
+        )
+
+        if findings:
+            for i, flag in enumerate(group_document_findings(findings), 1):
+                if flag.get("kind") == "document_comparison":
+                    show_document_comparison(flag, i)
+                elif flag.get("kind") == "contract_clause_group":
+                    show_contract_clause_group(flag, i)
+                else:
+                    show_document_finding(flag, i)
+        else:
+            st.info(
+                "별도로 확인된 검토 항목이 없습니다. "
+                "계약이나 거래에 문제가 없음을 의미하지는 않습니다."
+            )
+
+        show_document_notices(notices)
+
+        questions([
+            "최신 재무자료와 정보공개서를 확인했나요?",
+            "계약 해지·종료 사유와 갱신 조건을 확인했나요?",
+        ], "공통 확인 질문")
+    with st.container(key="diagnosis_sources"):
+        diagnosis_heading("04", "자료 출처와 분석 범위", "보고서에 사용된 자료와 기준을 한곳에서 확인합니다.", target="sources")
+        with st.container(key="diagnosis_source_body"):
+            source_rows = diagnosis.get("sources")
+            if isinstance(source_rows, list) and source_rows and all(isinstance(x, dict) for x in source_rows):
+                # Only display known public-facing columns; never dump arbitrary backend metadata.
+                known = {"item": "분석 항목", "source_type": "자료 유형", "year": "기준연도", "분석 항목": "분석 항목", "자료 유형": "자료 유형", "기준연도": "기준연도"}
+                rows = []
+                for row in source_rows:
+                    normalized = {known[k]: v for k,v in row.items() if k in known}
+                    if "분석 항목" in normalized and "자료 유형" in normalized:
+                        rows.append(normalized)
+                if rows:
+                    render_report_table(pd.DataFrame(rows).reindex(columns=["분석 항목", "자료 유형", "기준연도"]))
+                else:
+                    render_report_table(default_source_table(year, diagnosis))
+            else:
+                render_report_table(default_source_table(year, diagnosis))
+            show_benchmark_sources(signals, year)
+            st.markdown(
+                '<section class="fc-scope-block"><h3 class="fc-h3">분석 대상 및 범위</h3>'
+                '<dl class="fc-scope-grid">'
+                + ''.join(
+                    f'<div><dt>{escape(label)}</dt><dd>{escape(value)}</dd></div>'
+                    for label, value in (
+                        ("브랜드", diagnosis.get("brand") or "확인 필요"),
+                        ("공통 기준연도", f"{year}년" if year is not None else "확인 필요"),
+                        ("분석 대상 법인", diagnosis.get("legal_name") or diagnosis.get("corporate_name")),
+                        ("업종 매핑 대상 법인", diagnosis.get("mapping_corporate_name") if not (diagnosis.get("legal_name") or diagnosis.get("corporate_name")) else None),
+                        ("재무제표 범위", diagnosis.get("statement_scope")),
+                    ) if isinstance(value, str) and value.strip() and value not in ("확인 필요", "nan", "None")
+                )
+                + '</dl></section>', unsafe_allow_html=True,
+            )
+            st.markdown(
+                '<aside class="fc-analysis-notice fc-limit-notice" role="note"><h3>서비스의 한계</h3>'
+                f'<p>{escape(DISCLAIMER)}</p>'
+                '<p class="fc-analysis-notice-foot">계약의 적법성이나 실제 창업 성공 가능성을 판단하지 않습니다.</p></aside>',
+                unsafe_allow_html=True,
+            )
+    with st.container(key="diagnosis_next"):
+        st.button("개인 맞춤 투자 분석 →", key="ui_next_simulation", type="primary", on_click=go, args=("simulation",), disabled=not available["simulation"])
+
+
+def stat_strip(values):
+    st.markdown('<div class="fc-stat-strip">' + ''.join(f'<div><small>{escape(k)}</small><strong>{escape(v)}</strong></div>' for k,v in values) + '</div>', unsafe_allow_html=True)
+
+
+def investment_inputs(backend: Backend, tables: dict, brand: str):
+    ss = st.session_state
+    regions = backend.regions(tables)
+    if not regions:
+        state_ops.clear_simulation(ss)
+        st.warning("지역 선택에 필요한 자료가 없어 투자 분석을 진행할 수 없습니다. 브랜드 진단은 계속 이용할 수 있습니다.")
+        return None, {}
+    previous = ss.get("user_input") or {}
+    if previous.get("brand") != brand:
+        previous = {}
+    # Keep model state separate from temporary Streamlit widget keys (widget cleanup on navigation).
+    defaults = {"region": previous.get("region", regions[0]), "deposit": previous.get("deposit", 0.0), "key_money": previous.get("key_money", 0.0), "loan_amount": previous.get("loan_amount", 0.0), "loan_rate": previous.get("loan_rate", 0.0)}
+    brand_key = hashlib.sha256(brand.encode()).hexdigest()[:12]
+    def key(field):
+        return f"ui_invest_{brand_key}_{field}"
+    if defaults["region"] not in regions:
+        defaults["region"] = regions[0]
+    if key("region") not in ss or ss[key("region")] not in regions:
+        ss[key("region")] = defaults["region"]
+    for field in ("deposit", "key_money", "loan_amount", "loan_rate"):
+        if key(field) not in ss:
+            ss[key(field)] = float(defaults[field])
+    error_slots = {}
+    with st.container(border=True):
+        st.caption("금액 단위: 만원 · 금리: 연 % · 신규 창업 가정")
+        region = st.selectbox("창업 예정 지역 (시도)", regions, key=key("region"))
+        error_slots["region"] = st.empty()
+        cols = st.columns(2, gap="medium")
+        values = {}
+        for col, field, label in [(cols[0], "deposit", "임차 보증금 (만원)"), (cols[1], "key_money", "영업 권리금 (만원)"), (cols[0], "loan_amount", "창업 대출금 (만원)"), (cols[1], "loan_rate", "대출 금리 (연 %)")]:
+            with col:
+                values[field] = st.number_input(label, step=0.1 if field == "loan_rate" else 100.0, key=key(field))
+                error_slots[field] = st.empty()
+        if all(value == 0 for value in values.values()):
+            st.markdown(
+                '<div class="fc-default-investment-notice">'
+                '<strong>기본 투자 조건에 따른 참고 계산</strong>'
+                '<p>현재 임차 보증금, 권리금 및 대출 비용을 '
+                '모두 0원으로 가정하여 계산하고 있습니다. '
+                '실제 창업 계획에 맞게 투자 조건을 수정해 주세요.</p>'
+                '</div>',
+                unsafe_allow_html=True,
+            )
+        st.caption("투자 조건을 변경하면 회수 기간이 자동으로 갱신됩니다. AI 보고서는 별도로 생성할 수 있습니다.")
+    return {"brand": brand, "region": region, **values, "user_type": "예비"}, error_slots
+
+
+def show_simulation(result: dict) -> None:
+    diagnosis_heading("02", "투자 시뮬레이션", "현재 투자 조건에 대한 가정 기반 참고값입니다.")
+    stat_strip([("총 투자금", format_money(result.get("total_investment"))), ("공시 창업비용", format_money(result.get("startup_cost"))), ("월 이자 비용", format_money(result.get("monthly_interest"))), ("연평균 기준 매출", format_money((result.get("avg_sales_info") or {}).get("value")))])
+    sales = result.get("avg_sales_info") or {}
+    if sales.get("basis"):
+        basis = str(sales["basis"])
+        basis_label = "전국 평균 매출 기준" if basis == "전국" else basis if basis.startswith("가상") else f"{basis} 지역 평균 매출 기준"
+        st.markdown(f'<p class="fc-sim-sales-note">적용 매출 기준: {escape(basis_label)} · 개별 점포의 실제 매출 예측이 아닙니다.</p>', unsafe_allow_html=True)
+    for warning in result.get("warnings", []):
+        st.warning(str(warning))
+    frame = result.get("payback_df")
+    required = {"scenario", "monthly_net_profit", "payback_months"}
+    if not isinstance(frame, pd.DataFrame) or frame.empty or not required.issubset(frame.columns):
+        st.warning("유효한 시나리오 결과가 없습니다.")
+        return
+    rows = frame.to_dict("records")
+    order = {"보수": 0, "평균": 1, "낙관": 2}
+    rows.sort(key=lambda row: order.get(row["scenario"], 3))
+    scenarios = result.get("scenarios") or {}
+    cards, chart_rows = [], []
+    for row in rows:
+        name = row["scenario"]
+        scenario = name
+        months = finite(row["payback_months"])
+        status = STATUS_LABELS.get(row.get("status"), "자료 확인 필요")
+        label = f"{months:,.1f}개월" if months is not None and months >= 0 else "회수 불가" if row.get("status") == "unrecoverable" else "자료 확인 필요"
+        assumption = scenarios.get(name, {})
+        factor, margin = finite(assumption.get("sales_factor")), finite(assumption.get("margin"))
+        assumptions = f"매출 {format_percent(100*factor)} · 순이익률 {format_percent(100*margin)}" if factor is not None and margin is not None else "계산 가정 확인 필요"
+        cards.append(f'<article class="fc-sim-card"><h3>{escape(scenario)} 시나리오</h3><strong class="fc-sim-months">{escape(label)}</strong><p class="fc-sim-assumption">{escape(assumptions)}</p><p class="fc-sim-profit">월 예상 순이익 <strong>{escape(format_money(row["monthly_net_profit"]))}</strong></p><p class="fc-sim-status">{escape(status)}</p></article>')
+        chart_rows.append((name, months, label))
+    st.markdown('<div class="fc-sim-cards">' + ''.join(cards) + '</div>', unsafe_allow_html=True)
+    valid_months = [m for _, m, _ in chart_rows if m is not None and m >= 0]
+    if valid_months:
+        import altair as alt
+        chart_data = pd.DataFrame([
+            {"시나리오": name, "회수 기간": months, "표시": label}
+            for name, months, label in chart_rows if months is not None and months >= 0
+        ])
+        scale_max = max(float(UNCERTAIN_MONTHS), *valid_months) * 1.30
+        with st.container(key="simulation_chart", border=True):
+            st.markdown('<h3 class="fc-h3">예상 회수 기간 비교</h3>', unsafe_allow_html=True)
+            st.caption("단위: 개월 · 회수 불가 시나리오는 막대를 표시하지 않습니다.")
+            base = alt.Chart(chart_data).encode(
+                y=alt.Y("시나리오:N", sort=["보수", "평균", "낙관"], title=None,
+                        axis=alt.Axis(labelAngle=0, labelPadding=10, ticks=False, domain=False)),
+                x=alt.X("회수 기간:Q", title=None, scale=alt.Scale(domain=[0, scale_max]),
+                        axis=None),
+            )
+            bars = base.mark_bar(color="#315c88", size=18, cornerRadiusEnd=3).encode(
+                tooltip=[alt.Tooltip("시나리오:N"), alt.Tooltip("회수 기간:Q", title="회수 기간 (개월)", format=".1f")])
+            labels = base.mark_text(align="left", dx=8, color="#334155", fontSize=13).encode(text="표시:N")
+            chart = (bars + labels).properties(height=max(65, len(chart_data) * 42)).configure_view(stroke=None)
+            st.altair_chart(chart, use_container_width=True, theme=None)
+    else:
+        st.info("표시 가능한 회수 기간이 없습니다. 회수 불가 결과는 0개월로 표시하지 않습니다.")
+    with st.container(key="simulation_assumptions"):
+        st.markdown('<h3 class="fc-h3">계산 가정 및 유의사항</h3>', unsafe_allow_html=True)
+        # Single results/assumptions table avoids a second redundant table and
+        # retains the explicit table + chart required in design section 4.1.
+        table = []
+        for row in rows:
+            name = row["scenario"]
+            values = scenarios.get(name, {})
+            factor, margin = finite(values.get("sales_factor")), finite(values.get("margin"))
+            months = finite(row.get("payback_months"))
+            period = f"{months:,.1f}개월" if months is not None and months >= 0 else "회수 불가" if row.get("status") == "unrecoverable" else "확인 필요"
+            table.append([name, format_percent(100*factor) if factor is not None else "확인 필요",
+                          format_percent(100*margin) if margin is not None else "확인 필요",
+                          format_money(row.get("monthly_net_profit")), period,
+                          STATUS_LABELS.get(row.get("status"), "자료 확인 필요")])
+        render_report_table(pd.DataFrame(table, columns=["시나리오", "기준 매출 대비", "순이익률 가정", "월 예상 순이익", "예상 회수 기간", "회수 판단"]))
+        st.markdown('<div class="fc-sim-notes"><p>위 매출 배율과 순이익률은 실제 업종 평균이나 개별 점포의 예상 수익률이 아니라 프로젝트 팀이 설정한 가정값입니다.</p><p>총 투자금은 기본 창업비용, 보증금, 권리금의 합입니다. 월 이자를 비용으로 반영하며 대출 원금 상환 일정은 포함하지 않습니다. 세금 등 실제 영업 조건과 다를 수 있습니다.</p>'
+                    f'<p>{UNCERTAIN_MONTHS}개월 초과 기준은 프로젝트 내부 참고 규칙이며 투자 성공 가능성을 의미하지 않습니다.</p></div>', unsafe_allow_html=True)
+
+
+def report_button(backend, available):
+    ss = st.session_state
+    if not available["report"] or ss["brand_diagnosis"] is None:
+        st.info("현재 AI 맞춤 보고서를 이용할 수 없습니다. 투자 계산 결과는 확인할 수 있습니다.")
+        return
+    label = "AI 맞춤 보고서 다시 시도" if ss["report_status"] in ("fallback", "error") else "AI 맞춤 보고서 보기" if ss["report_result"] else "AI 맞춤 보고서 생성"
+    if st.button(label, key="ui_generate_report", type="primary", disabled=ss["simulation_result"] is None):
+        with st.spinner("맞춤 보고서를 생성하는 중입니다."):
+            state_ops.request_report(ss, backend.report)
+        set_investment_view("report")
+        st.rerun()
+
+
+def show_report(backend: Backend, available: dict) -> None:
+    ss = st.session_state
+    report = ss["report_result"]
+    if ss["report_error"]:
+        st.warning(ss["report_error"])
+    if report is None:
+        st.info("현재 투자 조건의 보고서를 아직 생성하지 않았습니다.")
+        report_button(backend, available)
+        return
+    raw = ss["user_input"] or {}
+    with st.container(key="report_inputs"):
+        c1,c2 = st.columns([5,1], vertical_alignment="center")
+        with c1:
+            st.markdown('<h3 class="fc-h3">보고서에 적용된 입력 조건</h3>', unsafe_allow_html=True)
+        with c2:
+            st.button("조건 수정", key="ui_edit_conditions", on_click=set_investment_view, args=("simulation",), use_container_width=True)
+        stat_strip([("창업 예정 지역",raw.get("region","확인 필요")),("보증금",format_money(raw.get("deposit"))),("권리금",format_money(raw.get("key_money"))),("대출금",format_money(raw.get("loan_amount"))),("대출 금리",format_percent(raw.get("loan_rate")))])
+    if ss["report_status"] == "mock":
+        st.caption("[MOCK] 디자인 확인용 가상 보고서입니다." if backend.preview else "[MOCK] 실제 AI 호출 대신 테스트용 응답을 사용한 보고서입니다.")
+    result = ss["simulation_result"] or {}
+    frame = result.get("payback_df")
+    avg = next((r for r in frame.to_dict("records") if r.get("scenario") in ("평균","기준")), {}) if isinstance(frame,pd.DataFrame) else {}
+    months = finite(avg.get("payback_months"))
+    months_label = f"{months:,.1f}개월" if months is not None else "회수 불가" if finite(avg.get("monthly_net_profit")) is not None and float(avg["monthly_net_profit"]) <= 0 else "자료 확인 필요"
+    stats = [("총 투자금",format_money(result.get("total_investment"))),("월 이자 비용",format_money(result.get("monthly_interest"))),("평균 시나리오 회수 기간",months_label)]
+    stats_html = ''.join(f'<div><small>{escape(k)}</small><strong>{escape(v)}</strong></div>' for k,v in stats)
+    headline, common_risks = state_ops.report_summary_parts(report)
+    risks_html = ("<h3>브랜드 공통 진단에서 확인한 사항</h3>" + "".join(
+        f'<p class="fc-text">{escape(risk)}</p>' for risk in common_risks
+    )) if common_risks else ""
+    st.markdown(f'<div class="fc-report-summary"><h2>나의 투자 조건, 무엇을 확인해야 할까요?</h2><div class="fc-stat-strip">{stats_html}</div><h3>핵심 확인 사항</h3><p class="fc-text">{escape(headline)}</p>{risks_html}</div>', unsafe_allow_html=True)
+    items = report["review_items"]
+    if items:
+        report_toc("나의 주요 검토 사항", [(f"personal-item-{i}", f"{i+1:02}", item["factor"]) for i,item in enumerate(items)])
+    else:
+        st.info("반환된 개별 검토 사항이 없습니다. 투자 안전성을 의미하지 않습니다.")
+    for i, item in enumerate(items):
+        with st.container(key=f"personal_item_{i}"):
+            evidence_html = ''.join(f'<li>{escape(evidence)}</li>' for evidence in state_ops.report_evidence_lines(item))
+            st.markdown(
+                f'<div class="fc-personal-heading" id="personal-item-{i}">'
+                f'<span class="fc-personal-number">{i+1:02}</span>'
+                f'<h2>{escape(item["factor"])}</h2>'
+                f'<span class="fc-personal-category">{escape(item["category"])}</span></div>'
+                '<div class="fc-personal-copy"><h3>나의 투자 상황에서는 어떤 의미인가요?</h3>'
+                f'<p>{escape(item["impact"])}</p></div>'
+                + ('<div class="fc-personal-evidence"><h3>분석 근거</h3><ul>' + evidence_html + '</ul></div>' if evidence_html else ''),
+                unsafe_allow_html=True,
+            )
+            questions(item["questions"], "창업 전에 확인해 보세요")
+    st.markdown(f'<p class="fc-personal-disclaimer">{escape(report["disclaimer"])}</p>', unsafe_allow_html=True)
+    if ss["report_status"] == "fallback":
+        report_button(backend, available)
+
+
+def set_investment_view(view):
+    if st.session_state.get("investment_view") != view:
+        st.session_state["investment_view"] = view
+        request_scroll_top()
+
+
+def investment_page(backend, tables, diagnosis, available):
+    ss = st.session_state
+    with st.container(key="investment_page"):
+        with st.container(key="investment_subnav"):
+            cols = st.columns([1,1,2])
+            for col, view, label in zip(cols, ("simulation","report"), ("투자 시뮬레이션","AI 맞춤 보고서")):
+                with col:
+                    st.button(label, key=f"ui_invest_view_{view}", type="primary" if ss["investment_view"] == view else "secondary", on_click=set_investment_view, args=(view,), use_container_width=True)
+        # Keep the backend's freshness warnings visible in both investment
+        # subviews, since users can enter without reading the full diagnosis.
+        if diagnosis:
+            warnings = list(diagnosis.get("freshness", []))
+            if ss["investment_view"] == "report":
+                warnings.extend((diagnosis.get("benchmark") or {}).get("warnings", []))
+            show_analysis_warnings(warnings)
+        if ss["investment_view"] == "report":
+            if ss["simulation_result"] is None:
+                st.info("먼저 투자 조건을 입력하고 시뮬레이션을 완료해 주세요.")
+                st.button("투자 조건 입력", on_click=set_investment_view, args=("simulation",))
+            else:
+                show_report(backend, available)
+            return
+        with st.container(key="investment_inputs"):
+            diagnosis_heading("01", "나의 투자 조건", "신규 창업을 가정하여 입력해 주세요.")
+            raw, error_slots = investment_inputs(backend, tables, ss["selected_brand"])
+        if raw is None:
+            return
+        if ss["simulation_brand_data"] is None:
+            st.error(ss["simulation_prepare_error"] or "자료가 부족해 계산할 수 없어요.")
+            if st.button("투자 자료 다시 불러오기", key="ui_retry_prepare"):
+                with st.spinner("투자 분석 자료를 불러오는 중입니다."):
+                    state_ops.ensure_simulation_data(
+                        ss, backend.prepare_simulation, retry=True
+                    )
+                st.rerun()
+            return
+        state_ops.ensure_simulation(ss, raw, backend.simulation)
+        if ss["simulation_error"]:
+            st.error(ss["simulation_error"])
+            errors = ss.get("simulation_errors") or []
+            input_messages = {}
+            data_messages = []
+            for error in errors:
+                if not isinstance(error, dict):
+                    continue
+                message = error.get("message") or "입력 또는 자료 확인 필요"
+                field = error.get("field")
+                if error.get("source") == "input" and field in error_slots:
+                    input_messages.setdefault(field, []).append(str(message))
+                else:
+                    data_messages.append(str(message))
+            for field, messages in input_messages.items():
+                error_slots[field].error(" · ".join(messages))
+            if data_messages:
+                st.warning("자료가 부족해 계산할 수 없어요.")
+                for message in data_messages:
+                    plain(message)
+            if not input_messages and st.button("투자 계산 다시 시도", key="ui_retry_simulation"):
+                state_ops.ensure_simulation(ss, raw, backend.simulation, retry=True)
+                st.rerun()
+        if ss["simulation_result"] is not None:
+            with st.container(key="investment_results"):
+                show_simulation(ss["simulation_result"])
+                with st.container(key="simulation_report_cta"):
+                    st.markdown('<div class="fc-sim-cta-copy"><h3 class="fc-h3">나의 투자 조건에 대한 해설이 필요하신가요?</h3><p>브랜드 공통 진단과 계산 결과를 연결한 개인별 확인 사항을 제공합니다.</p></div>', unsafe_allow_html=True)
+                    report_button(backend, available)
 
 
 def main() -> None:
-    """CSV 업로드, 분석 실행, 진단 결과 표시를 담당하는 Streamlit 진입점.
-
-    업로드한 CSV를 세션에 캐시하고, 선택한 브랜드와 투자 조건으로 파이프라인을
-    실행한 뒤 회수 시뮬레이션, 위험 신호, 문서 검토 결과 및 종합 보고서를 표시한다.
-    업로드 또는 분석을 진행할 수 없는 경우 오류 안내를 표시하고 해당 실행을 끝낸다.
-
-    Returns:
-        반환값이 없다. 화면 출력과 세션 상태를 Streamlit이 관리한다.
-    """
-    st.set_page_config(
-        page_title="프랜차이즈 본사 재무 건강검진 대시보드",
-        layout="wide",
-        initial_sidebar_state="expanded",
-    )
-
-    # 앱이 직접 사용하는 상태 키는 세션별 첫 실행에서 명시적으로 초기화한다.
-    for key, initial_value in {
-        "tables": None,
-        "upload_signature": None,
-        "upload_error": None,
-        "checkup_result": None,
-        "simulation_result": None,
-        "last_input": None,
-    }.items():
-        if key not in st.session_state:
-            st.session_state[key] = initial_value
-
-    st.title("프랜차이즈 본사 재무 건강검진 대시보드")
+    st.set_page_config(page_title="프랜차이즈 건강검진", layout="wide", initial_sidebar_state="collapsed")
+    css = Path(__file__).with_name("app.css").read_text(encoding="utf-8")
+    st.markdown(f"<style>{css}</style>", unsafe_allow_html=True)
+    state_ops.initialize(st.session_state)
+    st.session_state.setdefault("investment_view", "simulation")
+    ss = st.session_state
+    backend = Backend.from_env()
+    # Prevent reuse across a developer switching preview/real mode.
+    data_context = (backend.preview, os.getenv("FRANCHISE_DATA_DIR", "").strip())
+    if ss.get("backend_context") != data_context:
+        reset_data()
+        ss["backend_context"] = data_context
     st.markdown(
-        "공개 공시 데이터를 활용한 가맹본부 재무 위험 진단 및 "
-        "투자 원금 회수 시뮬레이션 서비스입니다."
+        '<div class="fc-header"><span class="fc-logo">'
+        '<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" '
+        'stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">'
+        '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg></span>'
+        '<strong>프랜차이즈 건강검진</strong></div>', unsafe_allow_html=True,
     )
-
-    # 1. CSV 파일 업로드
-    st.sidebar.header("데이터 업로드")
-    st.sidebar.markdown(
-        "분석에 필요한 CSV 파일 5종을 모두 업로드하세요."
-    )
-
-    uploaded_files = st.sidebar.file_uploader(
-        "분석용 CSV 파일 업로드",
-        type=["csv"],
-        accept_multiple_files=True,
-    )
-
-    if not uploaded_files:
-        for key in (
-            "tables",
-            "upload_signature",
-            "upload_error",
-            "checkup_result",
-            "simulation_result",
-            "last_input",
-            "personal_report_result",
-            "selected_brand",
-            "selected_region",
-            "preview_table_name",
-        ): st.session_state.pop(key, None)
-
-        st.warning(
-            "분석을 시작하려면 사이드바에서 필수 CSV 파일 5종을 업로드해 주세요."
-        )
-        _show_csv_list()
-        st.stop()
-
-    # 2. 업로드 파일 변경 여부 확인 및 데이터 로딩
-    upload_signature = get_upload_signature(uploaded_files)
-
-    # 이미 실패한 파일 조합이면 불필요한 재로딩을 방지한다.
-    failed_upload = st.session_state.get("upload_error")
-    if failed_upload is not None and failed_upload[0] == upload_signature:
-        st.error(failed_upload[1])
-        _show_csv_list()
-
-        # 예상하지 못한 일시적 오류에 한해 동일 파일로 재시도할 수 있다.
-        if len(failed_upload) > 2 and failed_upload[2]:
-            if st.button("같은 파일로 다시 시도", key="retry_upload"):
-                st.session_state.pop("upload_error", None)
-                st.rerun()
-
-        st.stop()
-
-    cached_signature = st.session_state["upload_signature"]
-
-    # 서명만 남고 테이블 캐시가 없는 세션 상태도 새 업로드처럼 복구한다.
-    if (
-        cached_signature != upload_signature
-        or st.session_state["tables"] is None
-    ):
-        # 새 파일 조합을 불러오기 전에 이전 데이터 및 관련 위젯 상태를 초기화한다.
-        for key in ("selected_brand", "selected_region", "preview_table_name"):
-            st.session_state.pop(key, None)
-        st.session_state["tables"] = None
-        st.session_state["upload_signature"] = None
-        st.session_state["upload_error"] = None
-        st.session_state["checkup_result"] = None
-        st.session_state["last_input"] = None
-
-        try:
-            tables = load_tables_from_uploads(uploaded_files)
-            st.session_state.tables = tables
-            st.session_state.upload_signature = upload_signature
-
-        except DataLoadError as error:
-            message = f"데이터 적재 오류: {error}"
-            names = {file.name for file in uploaded_files}
-            missing = [name for name in CSV_NAMES if name not in names]
-            if "중복 업로드" in str(error):
-                message += " 중복된 파일은 하나씩만 남겨 주세요."
-            if missing:
-                upload_hint = f"{', '.join(missing)}를 추가로 업로드해 주세요."
-                if str(error).startswith("필수 파일이 누락되었습니다:"):
-                    message = f"데이터 적재 오류: {upload_hint}"
-                else:
-                    message += f" {upload_hint}"
-            elif "중복 업로드" not in str(error):
-                message += " 해당 CSV의 내용을 확인한 뒤 다시 업로드해 주세요."
-            st.session_state.upload_error = (upload_signature, message, False)
-            st.error(message)
-            _show_csv_list()
-            st.stop()
-
-        except Exception:
-            # 예상하지 못한 오류의 상세 내용은 화면에 노출하지 않고 로그에만 남긴다.
-            logger.exception("Unexpected error while loading uploaded CSV files")
-            message = (
-                "예기치 못한 오류로 파일을 처리하지 못했습니다. "
-                "파일 형식을 확인한 뒤 다시 시도해 주세요."
+    is_home = ss["current_view"] == "explore" or not ss["selected_brand"]
+    page = st.empty()
+    # On a pending brand analysis replace the previous page as one element,
+    # rather than leaving the old home cards behind a spinner.
+    if ss["tables"] is not None and not is_home:
+        available = backend.available()
+        prepare = available["simulation"] and ss["simulation_prepared_brand"] != ss["selected_brand"]
+        diagnose = available["diagnosis"] and ss["diagnosis_brand"] != ss["selected_brand"]
+        if prepare or diagnose:
+            page.markdown(
+                '<section class="fc-loading-page" role="status" aria-live="polite">'
+                '<span class="fc-loading-ring" aria-hidden="true"></span>'
+                f'<p class="fc-loading-brand">{escape(ss["selected_brand"])}</p>'
+                '<h2>브랜드 자료를 분석하고 있습니다.</h2>'
+                '<p>재무 상태와 계약 현황, 문서 확인 사항을 정리하고 있어요.</p></section>',
+                unsafe_allow_html=True,
             )
-            st.session_state.upload_error = (upload_signature, message, True)
-            st.error(message)
-            _show_csv_list()
-            if st.button("같은 파일로 다시 시도", key="retry_upload"):
-                st.session_state.pop("upload_error", None)
-                st.rerun()
-            st.stop()
-
-    else:
-        # 동일한 파일이면 이전에 읽어 둔 DataFrame을 재사용한다.
-        tables = st.session_state["tables"]
-
-    # 3. 분석 대상 브랜드 및 지역 선택지 생성
-    brands = common_brands(
-        tables["hq_financials.csv"],
-        tables["franchise_disclosure.csv"],
-    )
-    regions = list_regions(tables["region_sales.csv"])
-
-    if not brands or not regions:
-        st.error(
-            "브랜드 또는 지역 목록을 생성할 수 없습니다. "
-            "업로드된 CSV 데이터 구조를 확인하세요."
-        )
-        st.stop()
-
-    # 4. 사이드바 필터 및 투자 조건 설정
-    st.sidebar.divider()
-    st.sidebar.header("검진 조건 설정")
-
-    brand = st.sidebar.selectbox(
-        "대상 가맹본부 브랜드",
-        brands,
-        key="selected_brand",
-    )
-    region = st.sidebar.selectbox(
-        "분석 기준 지역 (시도)",
-        regions,
-        key="selected_region",
-    )
-
-    st.sidebar.subheader("투자 조건 설정")
-    deposit = st.sidebar.number_input(
-        "임차 보증금 (만원)",
-        min_value=0.0,
-        value=2000.0,
-        step=100.0,
-    )
-    key_money = st.sidebar.number_input(
-        "영업 권리금 (만원)",
-        min_value=0.0,
-        value=3000.0,
-        step=100.0,
-    )
-    loan_amount = st.sidebar.number_input(
-        "창업 대출금 (만원)",
-        min_value=0.0,
-        value=5000.0,
-        step=100.0,
-    )
-    loan_rate = st.sidebar.number_input(
-        "대출 금리 (연 %)",
-        min_value=0.0,
-        max_value=100.0,
-        value=5.0,
-        step=0.1,
-    )
-    user_type = st.sidebar.radio(
-        "사용자 유형",
-        ["예비", "기존"],
-        horizontal=True,
-    )
-
-    current_input = {
-        "brand": brand,
-        "region": region,
-        "deposit": deposit,
-        "key_money": key_money,
-        "loan_amount": loan_amount,
-        "loan_rate": loan_rate,
-        "user_type": user_type,
-    }
-
-    st.sidebar.caption("입력 조건이 변경되면 분석 결과가 자동으로 갱신됩니다.")
-    submitted = st.sidebar.button(
-        "동일 조건으로 다시 분석",
-        type="primary",
-        use_container_width=True,
-    )
-
-    # 5. 분석 실행 및 결과 관리
-    last_input = st.session_state.get("last_input")
-    should_run = (
-        submitted
-        or st.session_state.get("checkup_result") is None
-        or st.session_state.get("simulation_result") is None
-        or current_input != last_input
-    )
-
-    if should_run:
-        st.session_state.pop("personal_report_result", None)
-        with st.spinner(
-            "백엔드 파이프라인에서 재무·계약 분석 및 시뮬레이션을 실행 중입니다..."
-        ):
-            try:
-                if (
-                    submitted
-                    or st.session_state.get("checkup_result") is None
-                    or last_input is None
-                    or last_input["brand"] != brand
-                ):
-                    st.session_state.checkup_result = run_checkup(
-                        current_input, tables, include_report=False, include_simulation=False
-                    )
-                brand_data = prepare_simulation_data(tables, brand)
-                st.session_state.simulation_result = run_investment_simulation(
-                    brand_data, current_input
+            # Backend is newly constructed on every rerun; restore loaded references.
+            backend.tables = ss["tables"]
+            backend.benchmarks = ss.get("benchmark_tables")
+            if prepare:
+                state_ops.ensure_simulation_data(
+                    ss, backend.prepare_simulation
                 )
-                st.session_state.last_input = current_input.copy()
 
-            except PipelineError as error:
-                st.session_state["checkup_result"] = None
-                st.session_state["last_input"] = None
-                st.error(f"분석 실행 중 오류 발생: {error}")
-
-                for warning in error.warnings:
-                    st.warning(warning)
-                return
-
-            except Exception:
-                logger.exception("Unexpected error while running the checkup")
-                st.session_state["checkup_result"] = None
-                st.session_state["last_input"] = None
-                st.error(
-                    "예기치 못한 오류로 분석을 완료하지 못했습니다. "
-                    "입력 조건과 업로드한 데이터를 확인해 주세요."
+            if diagnose:
+                state_ops.ensure_diagnosis(
+                    ss, backend.diagnosis
                 )
-                return
-
-    result = st.session_state["checkup_result"]
-    if result is None:
-        st.info("사이드바에서 분석 조건을 설정해 주세요.")
-        return
-
-    # 6. 분석 결과 표시
-    year = result["year"]
-    signals = result["signals"]
-    simulation = st.session_state["simulation_result"]
-    payback_df = simulation["payback_df"]
-
-    st.subheader(f"분석 결과: {brand} ({year}년 기준)")
-
-    # 파이프라인에서 반환한 자료 경고를 표시한다.
-    for warning in result.get("warnings", []):
-        st.warning(warning)
-
-    # 재무 및 계약 지표
-    signal_dict = {
-        item.get("item"): item
-        for item in signals
-    }
-    debt_item = signal_dict.get("부채비율", {})
-    margin_item = signal_dict.get("영업이익률", {})
-    term_item = signal_dict.get("계약 해지율", {})
-
-    col1, col2, col3, col4 = st.columns(4)
-
-    debt_level = debt_item.get("level")
-    col1.metric(
-        label="부채비율",
-        value=format_percent(debt_item.get("value")),
-        delta=debt_level or "확인 필요",
-        delta_color="inverse" if debt_level in ["주의", "위험"] else "normal",
-        delta_arrow="off",
-    )
-
-    margin_level = margin_item.get("level")
-    col2.metric(
-        label="영업이익률",
-        value=format_percent(margin_item.get("value")),
-        delta=margin_level or "확인 필요",
-        delta_color="inverse" if margin_level in ["주의", "위험"] else "normal",
-        delta_arrow="off",
-    )
-
-    term_level = term_item.get("level")
-    col3.metric(
-        label="계약 해지율",
-        value=format_percent(term_item.get("value")),
-        delta=term_level or "확인 필요",
-        delta_color="inverse" if term_level in ["주의", "위험"] else "normal",
-        delta_arrow="off",
-    )
-
-    col4.metric(
-        label="기준 연도",
-        value=f"{year}년",
-    )
-
-    st.divider()
-
-    # 7. 탭별 결과 표시
-    tab1, tab2, tab3, tab4 = st.tabs(
-        [
-            "투자 회수 시뮬레이션 및 차트",
-            "재무 신호 및 문서 검토",
-            "업로드 데이터 미리보기",
-            "AI 맞춤 보고서",
-        ]
-    )
-
-    with tab1:
-        st.markdown("### 시나리오별 원금 회수 기간 (개월)")
-
-        if payback_df is not None and not payback_df.empty:
-            required_columns = {"scenario", "payback_months"}
-
-            if required_columns.issubset(payback_df.columns):
-                if payback_df["payback_months"].notna().any():
-                    st.bar_chart(
-                        payback_df,
-                        x="scenario",
-                        y="payback_months",
-                        x_label="시나리오",
-                        y_label="원금 회수 기간 (개월)",
-                        sort=False,
-                    )
-                    st.caption(
-                        f"{UNCERTAIN_MONTHS}개월(5년)을 넘는 시나리오는 "
-                        "투자금 회수가 불확실한 것으로 봅니다."
-                    )
+    with page.container():
+        tables = load_data(backend)
+        if tables is not None:
+            available = backend.available()
+            if is_home:
+                show_explore(backend, tables, available)
+            else:
+                diagnosis = ss["brand_diagnosis"]
+                show_result_navigation(diagnosis, available)
+                if backend.preview:
+                    st.caption("UI PREVIEW · 가상 브랜드·수치·문서·보고서를 표시합니다.")
                 else:
-                    st.info("산출 가능한 유효한 회수 기간 데이터가 없습니다.")
-            else:
-                st.warning("차트에 필요한 데이터 컬럼이 없습니다.")
-
-            payback_display = payback_df.drop(columns=["uncertain", "status"]).assign(
-                **{"회수 판단": payback_df["status"].map({
-                    "recoverable": "회수 가능",
-                    "long_term": f"{UNCERTAIN_MONTHS}개월 초과",
-                    "unrecoverable": "회수 불가",
-                })}
-            )
-
-            st.dataframe(
-                payback_display,
-                column_config={
-                    "scenario": "시나리오",
-                    "monthly_net_profit": "월 순이익 (만원)",
-                    "payback_months": "원금 회수 기간 (개월)",
-                },
-                use_container_width=True,
-                hide_index=True,
-            )
-        else:
-            for error in simulation["errors"]:
-                st.warning(error["message"])
-
-    with tab2:
-        st.markdown("### 본사 재무 및 계약 위험 신호 판정")
-
-        if signals:
-            signal_rows = [
-                {**signal, "value": format_signal_value(signal["item"], signal["value"])}
-                for signal in signals
-            ]
-            st.dataframe(
-                signal_rows,
-                column_config={
-                    "item": st.column_config.TextColumn("항목"),
-                    "level": st.column_config.TextColumn("위험 수준"),
-                    "value": st.column_config.TextColumn("값"),
-                    "reason": st.column_config.TextColumn(
-                        "판정 근거",
-                        width="large",
-                    ),
-                },
-                use_container_width=True,
-                hide_index=True,
-            )
-        else:
-            st.info("표시할 재무 신호가 없습니다.")
-
-        st.markdown("### 문서 검토 및 확인 필요 목록")
-        review_flags = result.get("review_flags", [])
-
-        if review_flags:
-            for flag in review_flags:
-                with st.expander(f"[{flag.get('issue', '확인 필요')}]"):
-                    st.write(f"**근거:** {flag.get('evidence')}")
-                    if flag.get("quote"):
-                        st.caption(f"원문 인용: {flag.get('quote')}")
-        else:
-            st.success("수집된 추가 확인 항목이 없습니다.")
-
-    with tab3:
-        st.markdown("### 업로드 데이터 미리보기")
-        table_name = st.selectbox(
-            "확인할 데이터 테이블 선택",
-            list(tables.keys()),
-            key="preview_table_name",
-        )
-        st.dataframe(
-            tables[table_name],
-            use_container_width=True,
-            hide_index=True,
-        )
-
-    with tab4:
-        st.markdown("### AI 맞춤 보고서")
-        personal_result = st.session_state.get("personal_report_result")
-        status = personal_result["status"] if personal_result else None
-        label = "맞춤 보고서 다시 시도" if status == "fallback" else "맞춤 보고서 생성"
-        if st.button(label, key="generate_personal_report", disabled=status in {"success", "mock"}):
-            try:
-                with st.spinner("맞춤 보고서를 생성하고 있습니다..."):
-                    personal_result = write_personalized_report(result, simulation, current_input, llm_call)
-                    st.session_state.personal_report_result = personal_result
-            except ValueError:
-                st.error("브랜드 진단과 투자 조건을 확인한 뒤 다시 시도해 주세요.")
-        if personal_result is not None:
-            report = personal_result["report"]
-            summary = report["summary"]
-            if personal_result["status"] == "fallback":
-                st.warning(summary["headline"])
-            else:
-                st.text(summary["headline"])
-            if summary["common_risks"]:
-                st.markdown("#### 본사 공통 위험")
-                for risk in summary["common_risks"]:
-                    st.text(risk)
-            if report["review_items"]:
-                st.markdown("#### 내 조건에서 확인할 사항")
-                for item in report["review_items"]:
-                    with st.expander(f"{item['category']} · {item['factor']}"):
-                        st.text(item["impact"])
-                        st.text(f"근거: {item['evidence']}")
-                        st.markdown("**본사에 확인할 질문**")
-                        for question in item["questions"]:
-                            st.text(question)
-            st.caption(report["disclaimer"])
-
-    st.caption(
-        "업로드 데이터와 분석 결과는 현재 세션의 st.session_state에 저장됩니다. "
-        "동일한 파일로 화면이 다시 실행되더라도 데이터를 재사용하며, "
-        "파일이 변경되면 데이터를 다시 읽고 분석 결과를 갱신합니다."
-    )
+                    from llm_client import USE_MOCK
+                    if USE_MOCK:
+                        st.caption("[MOCK] 문서 분석 및 AI 해설은 데모 모드입니다.")
+                if ss["current_view"] == "simulation" and available["simulation"]:
+                    investment_page(backend, tables, diagnosis, available)
+                elif diagnosis is None:
+                    st.error(ss["diagnosis_error"] or "현재 브랜드 진단을 이용할 수 없습니다.")
+                    if available["diagnosis"] and st.button("브랜드 진단 다시 시도", key="ui_retry_diagnosis"):
+                        ss["diagnosis_brand"] = None
+                        st.rerun()
+                elif ss["current_view"] == "diagnosis":
+                    with st.container(key="diagnosis_page"):
+                        show_diagnosis(diagnosis, available)
+                st.divider()
+                st.caption(DISCLAIMER)
+    scroll_top_if_requested()
 
 
 if __name__ == "__main__":
