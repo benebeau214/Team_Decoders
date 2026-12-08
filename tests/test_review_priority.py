@@ -229,16 +229,32 @@ def test_run_brand_diagnosis_returns_ui_keys(references):
     assert {source["metric"] for source in benchmark["sources"]} >= {"debt_ratio", "operating_margin"}
 
 
+# 기준자료(bok_benchmarks.csv)는 2024·2025년만 있다. 2023년은 업종 기준값이 없는 경우로 쓴다.
+NO_BENCHMARK_YEAR = 2023
+
+
 def test_run_brand_diagnosis_unjudged_shows_data_check_for_ui(references):
-    result = run_brand_diagnosis(_tables(year=2024), references, BRAND, CountingLLM())
+    result = run_brand_diagnosis(_tables(year=NO_BENCHMARK_YEAR), references, BRAND, CountingLLM())
     assert result["review_priority"]["level"] is None
     assert result["overall_level"] == "자료 확인 필요"
     assert "자료를 확인" in result["overall_reason"]
 
 
-def test_run_brand_diagnosis_year_mismatch_flags_data_check(references):
-    """분석연도와 기준자료 연도가 다르면 다른 연도 기준을 빌려 쓰지 않는다."""
+def test_run_brand_diagnosis_mapping_year_mismatch_uses_analysis_year_with_warning(references):
+    """업종 매핑 근거연도(2025)와 분석연도(2024)가 다르면 2024년 기준값을 쓰고 경고한다."""
     result = run_brand_diagnosis(_tables(year=2024), references, BRAND, CountingLLM())
+    priority = result["review_priority"]
+    assert priority["benchmark"]["year"] == 2024
+    assert priority["benchmark"]["industry_code"] == "G46"
+    assert priority["level"] == "보통"  # 부채비율 300%가 2024년 G46 종합값 초과
+    assert priority["data_check_needed"] is False
+    assert any("일치하지 않습니다" in warning for warning in result["warnings"])
+    assert any(flag["issue"] == "업종 기준자료 확인" for flag in result["review_flags"])
+
+
+def test_run_brand_diagnosis_missing_benchmark_flags_data_check(references):
+    """분석연도의 업종 기준값이 없으면 다른 연도 값을 빌려 쓰지 않고 판정하지 않는다."""
+    result = run_brand_diagnosis(_tables(year=NO_BENCHMARK_YEAR), references, BRAND, CountingLLM())
     priority = result["review_priority"]
     assert priority["benchmark"] is None
     assert priority["data_check_needed"] is True
@@ -246,9 +262,9 @@ def test_run_brand_diagnosis_year_mismatch_flags_data_check(references):
     assert any(flag["issue"] == "업종 기준자료 확인" for flag in result["review_flags"])
 
 
-def test_run_brand_diagnosis_year_mismatch_keeps_operating_loss_high(references):
+def test_run_brand_diagnosis_missing_benchmark_keeps_operating_loss_high(references):
     result = run_brand_diagnosis(
-        _tables(year=2024, operating_income=-10.0), references, BRAND, CountingLLM(),
+        _tables(year=NO_BENCHMARK_YEAR, operating_income=-10.0), references, BRAND, CountingLLM(),
     )
     assert result["review_priority"]["level"] == "높음"
     assert result["review_priority"]["data_check_needed"] is True
@@ -285,20 +301,17 @@ def real_tables():
     return load_default_tables(DEFAULT_DATA_DIR)
 
 
-# 도미노피자·투썸플레이스는 정보공개서가 2024년까지라 공통 기준연도가 2024년인데,
-# brand_industry_map.csv의 analysis_year가 2025라 get_brand_benchmark가 기준값을 주지 않는다.
-# 2024년 업종 종합값을 쓰면 둘 다 '낮음'이다. 기준자료 담당과 연도 규칙을 정한 뒤 xfail을 지운다.
-_YEAR_MAPPING_ISSUE = pytest.mark.xfail(
-    strict=True, reason="업종 매핑 analysis_year(2025)와 공통 기준연도(2024) 불일치",
-)
-_REAL_CASES = [
-    pytest.param(brand, expected, marks=_YEAR_MAPPING_ISSUE)
-    if brand in {"도미노피자", "투썸플레이스"} else (brand, expected)
-    for brand, expected in sorted(EXPECTED.items())
-]
-
-
-@pytest.mark.parametrize("brand,expected", _REAL_CASES)
+@pytest.mark.parametrize("brand,expected", sorted(EXPECTED.items()))
 def test_real_data_expected_review_priority(real_tables, references, brand, expected):
     result = run_brand_diagnosis(real_tables, references, brand, CountingLLM())
     assert result["review_priority"]["level"] == expected
+
+
+@pytest.mark.parametrize("brand,industry_code", [("도미노피자", "I56"), ("투썸플레이스", "G46")])
+def test_real_data_mapping_year_mismatch_applies_2024_benchmark(real_tables, references, brand, industry_code):
+    """정보공개서가 2024년까지인 두 브랜드는 2024년 업종 기준값으로 판정하고 연도 차이를 경고한다."""
+    result = run_brand_diagnosis(real_tables, references, brand, CountingLLM())
+    assert result["year"] == 2024
+    assert result["benchmark"]["reference_year"] == 2024
+    assert result["benchmark"]["industry_code"] == industry_code
+    assert any("일치하지 않습니다" in warning for warning in result["warnings"])
