@@ -127,7 +127,20 @@ def test_prepare_simulation_data_selects_same_year_as_run_checkup():
     )
 
     data = prepare_simulation_data(tables, BRAND)
-    checkup = run_checkup(_user_input(), tables, _mock_llm)
+    reference_tables = {
+        "brand_industry_map.csv": pd.DataFrame([{
+            "brand": BRAND,
+            "analysis_year": YEAR,
+            "industry_code": "G46",
+            "industry_name": "도매 및 상품중개업",
+            "mapping_status": "confirmed",
+            "benchmark_status": "available",
+        }]),
+        "bok_benchmarks.csv": pd.DataFrame(columns=[
+            "reference_year", "industry_code", "company_size", "metric", "statistic",
+        ]),
+    }
+    checkup = run_checkup(_user_input(), tables, _mock_llm, reference_tables=reference_tables)
 
     assert data["year"] == checkup["year"] == 2024
 
