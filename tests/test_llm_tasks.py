@@ -1,4 +1,6 @@
 import json
+from html import unescape
+from unittest.mock import Mock
 
 import pandas as pd
 import pytest
@@ -7,13 +9,154 @@ from llm_client import LLMCallError, llm_call as shared_mock_llm_call
 
 from franchise_checkup.llm_tasks import (
     DISCLAIMER,
+    FALLBACK_REPORT_HEADLINE,
     _analysis_prompt,
     _fallback_report,
     _json_safe,
     write_report,
+    write_personalized_report,
     extract_related_party_deals,
     extract_unfavorable_clauses,
 )
+
+
+@pytest.fixture
+def personal_inputs():
+    diagnosis = {
+        "year": 2024,
+        "signals": [{"item": "부채비율", "level": "주의", "value": 250}],
+        "review_flags": [],
+    }
+    simulation = {
+        "ok": True,
+        "payback_df": pd.DataFrame({
+            "scenario": ["보수", "평균", "낙관"],
+            "payback_months": [None, 75.5, 25.0],
+            "status": ["unrecoverable", "long_term", "recoverable"],
+        }),
+        "avg_sales_info": {"value": 24000.0, "basis": "경기도"},
+        "total_investment": 15000,
+        "monthly_interest": 30.33,
+        "errors": [],
+    }
+    conditions = {
+        "brand": "테스트 브랜드",
+        "region": "경기도",
+        "deposit": 3000,
+        "key_money": 2000,
+        "loan_amount": 7000,
+        "loan_rate": 5.2,
+    }
+    return diagnosis, simulation, conditions
+
+
+@pytest.fixture
+def personal_response():
+    return {
+        "summary": {"headline": "본사 공통 진단을 확인하세요.", "common_risks": ["부채비율 (주의)"]},
+        "review_items": [{
+            "category": "재무",
+            "factor": "투자금 회수 기간",
+            "impact": "운영 자금을 점검해야 합니다.",
+            "evidence": "평균 시나리오 75.5개월",
+            "questions": ["회수 기간 동안 운영 자금은 어떻게 확보하나요?"],
+        }],
+        "disclaimer": DISCLAIMER,
+    }
+
+
+def test_personal_report_schema_validation_and_prompt(personal_inputs, personal_response):
+    llm = Mock(return_value=json.dumps(personal_response))
+    assert write_personalized_report(*personal_inputs, llm) == {
+        "status": "success", "report": personal_response
+    }
+    llm.assert_called_once()
+    prompt = llm.call_args.args[0]
+    payload = prompt.split("<analysis_data>", 1)[1].removesuffix("</analysis_data>")
+    data = json.loads(unescape(payload))
+    assert data["user_input"] == {**personal_inputs[2], "user_type": "예비"}
+    assert [row["payback_months"] for row in data["scenarios"]] == [None, 75.5, 25.0]
+    assert [row["status"] for row in data["scenarios"]] == ["unrecoverable", "long_term", "recoverable"]
+    for key in ("avg_sales_info", "total_investment", "monthly_interest"):
+        assert data[key] == personal_inputs[1][key]
+    assert data["uncertain_months"] == 60
+    assert "unrecoverable은 회수 불가" in prompt
+    assert "long_term은 uncertain_months 기준 초과" in prompt
+    assert data["signals"] == personal_inputs[0]["signals"]
+    assert "새로운 수치를 계산하거나 위험 등급을 생성하지 마세요" in prompt
+
+
+@pytest.mark.parametrize(
+    "failure", ["broken", "fenced", "missing", "category", "type", "new_number", "risk", "api", "timeout"]
+)
+def test_personal_report_fallback_has_same_schema(personal_inputs, personal_response, failure):
+    if failure in {"api", "timeout"}:
+        error = LLMCallError("내부 오류") if failure == "api" else TimeoutError("내부 오류")
+        llm = Mock(side_effect=error)
+    else:
+        if failure == "missing":
+            del personal_response["review_items"][0]["evidence"]
+        elif failure == "category":
+            personal_response["review_items"][0]["category"] = "기타"
+        elif failure == "type":
+            personal_response["review_items"][0]["questions"] = "잘못된 자료형"
+        elif failure == "new_number":
+            personal_response["review_items"][0]["evidence"] = "회수 기간 9999개월"
+        elif failure == "risk":
+            personal_response["summary"]["common_risks"] = ["부채비율 (위험)"]
+        response = json.dumps(personal_response)
+        if failure == "broken":
+            response = "{내부 오류"
+        elif failure == "fenced":
+            response = f"```json\n{response}\n```"
+        llm = Mock(return_value=response)
+    result = write_personalized_report(*personal_inputs, llm)
+    assert result["status"] == "fallback"
+    report = result["report"]
+    assert set(report) == {"summary", "review_items", "disclaimer"}
+    assert report["summary"]["headline"] == FALLBACK_REPORT_HEADLINE
+    assert "내부 오류" not in str(report)
+    evidence = next(item["evidence"] for item in report["review_items"] if item["factor"] == "투자금 회수 기간")
+    assert "보수 회수 불가" in evidence
+    assert "평균 75.5개월 (60개월 초과)" in evidence
+    assert "계산된 월 이자 30.33만원" in report["review_items"][0]["evidence"]
+    assert "계산된 총투자금 15000만원" in report["review_items"][1]["evidence"]
+    validated = write_personalized_report(*personal_inputs, Mock(return_value=json.dumps(report)))
+    assert validated == {"status": "success", "report": report}
+
+
+def test_personal_report_accepts_zero_and_skips_unrelated_loan(personal_inputs):
+    personal_inputs[2].update(loan_amount=0, loan_rate=0)
+    result = write_personalized_report(*personal_inputs, shared_mock_llm_call)
+    assert result["status"] == "mock"
+    report = result["report"]
+    assert report["summary"]["headline"].startswith("[MOCK]")
+    assert all(item["factor"] != "대출 상환 부담" for item in report["review_items"])
+
+
+def test_personal_report_does_not_call_llm_with_missing_input(personal_inputs):
+    del personal_inputs[2]["region"]
+    llm = Mock()
+    with pytest.raises(ValueError, match="region"):
+        write_personalized_report(*personal_inputs, llm)
+    llm.assert_not_called()
+
+
+@pytest.mark.parametrize("empty", [False, True])
+def test_personal_report_without_scenarios_uses_fallback_without_llm(personal_inputs, empty):
+    diagnosis, simulation, conditions = personal_inputs
+    simulation.update(
+        ok=empty,
+        payback_df=simulation["payback_df"].iloc[:0] if empty else None,
+    )
+    llm = Mock()
+    result = write_personalized_report(diagnosis, simulation, conditions, llm)
+    llm.assert_not_called()
+    assert result["status"] == "fallback"
+    report = result["report"]
+    assert set(report) == {"summary", "review_items", "disclaimer"}
+    assert "산출하지 못해" in report["summary"]["headline"]
+    assert all("회수 불가" not in item["evidence"] for item in report["review_items"])
 
 
 def _valid_response(summary="검토 결과입니다.", checklist=None):

@@ -3,6 +3,7 @@
 import json
 import os
 import time
+from html import unescape
 import anthropic
 from dotenv import load_dotenv
 
@@ -30,6 +31,10 @@ class LLMCallError(Exception):
     """LLM 호출 실패. 실제 API 연결 시 SDK 호출 예외를 이 예외로 변환한다."""
 
 
+class MockReportResponse(str):
+    """데모 보고서 응답의 출처를 Python에서 표시한다."""
+
+
 def _mock_llm_call(prompt: str) -> str:
     """[MOCK] 요청 종류별 데모용 고정 JSON을 반환한다.
 
@@ -46,6 +51,16 @@ def _mock_llm_call(prompt: str) -> str:
     Raises:
         LLMCallError: 호출 실패, 또는 지원하지 않는 요청.
     """
+
+    if prompt.lstrip().startswith("<personalized_report>"):
+        from franchise_checkup.llm_tasks import _rule_based_personal_report
+
+        _, _, payload = prompt.partition("<analysis_data>")
+        data = json.loads(unescape(payload.removesuffix("</analysis_data>")))
+        report = _rule_based_personal_report(
+            data, f"{MOCK_MARKER} 입력 조건을 바탕으로 확인할 사항입니다."
+        )
+        return MockReportResponse(json.dumps(report, ensure_ascii=False))
 
     # 1. 보고서 작성 요청
     if prompt.lstrip().startswith("<report_text>"):
