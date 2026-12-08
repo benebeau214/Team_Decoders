@@ -55,10 +55,10 @@ def personal_response():
     return {
         "summary": {"headline": "본사 공통 진단을 확인하세요.", "common_risks": ["부채비율 (주의)"]},
         "review_items": [{
-            "category": "재무",
-            "factor": "투자금 회수 기간",
-            "impact": "운영 자금을 점검해야 합니다.",
-            "evidence": "평균 시나리오 75.5개월",
+            "category": "투자",
+            "factor": "내 조건에서 투자금 회수를 어떻게 준비하나요?",
+            "impact": "회수 기간에 맞춰 운영 자금을 계획하고 본사 재무 검토 사항이 출점 지원에 영향을 주는지 확인하세요.",
+            "evidence": "경기도 선택, 부채비율 (주의), 평균 시나리오 75.5개월",
             "questions": ["회수 기간 동안 운영 자금은 어떻게 확보하나요?"],
         }],
         "disclaimer": DISCLAIMER,
@@ -86,6 +86,40 @@ def test_personal_report_schema_validation_and_prompt(personal_inputs, personal_
     assert "long_term은 uncertain_months 기준 초과" in prompt
     assert data["signals"] == personal_inputs[0]["signals"]
     assert "새로운 수치를 계산하거나 위험 등급을 생성하지 마세요" in prompt
+    assert "질문형 제목" in prompt
+    assert "category 허용값: 재무, 투자, 계약, 문서" in prompt
+    assert "개인의 투자 조건이나 회수 시나리오와 연결" in prompt
+    assert "관련 사용자 입력을 구체적으로 인용" in prompt
+
+
+def test_personal_report_preserves_new_diagnosis_levels(personal_inputs, personal_response):
+    diagnosis = personal_inputs[0]
+    diagnosis.update(
+        overall_level="높음",
+        overall_reason="영업손실이 발생했습니다.",
+        signals=[
+            {"item": "부채비율", "level": "보통"},
+            {"item": "영업이익률", "level": "높음"},
+            {"item": "자본 상태", "level": "자료 확인 필요"},
+            {"item": "정상 지표", "level": "낮음"},
+            {"item": "비대상 지표", "level": "해당 없음"},
+        ],
+    )
+    common_risks = ["부채비율 (보통)", "영업이익률 (높음)", "자본 상태 (자료 확인 필요)"]
+    personal_response["summary"]["common_risks"] = common_risks
+    personal_response["review_items"][0]["evidence"] = (
+        "경기도 선택, 영업이익률 (높음), 평균 시나리오 75.5개월"
+    )
+    llm = Mock(return_value=json.dumps(personal_response))
+    result = write_personalized_report(*personal_inputs, llm)
+    assert result == {"status": "success", "report": personal_response}
+    prompt = llm.call_args.args[0]
+    payload = prompt.split("<analysis_data>", 1)[1].removesuffix("</analysis_data>")
+    data = json.loads(unescape(payload))
+    assert data["overall_level"] == diagnosis["overall_level"]
+    assert data["overall_reason"] == diagnosis["overall_reason"]
+    fallback = write_personalized_report(*personal_inputs, Mock(side_effect=TimeoutError()))
+    assert fallback["report"]["summary"]["common_risks"] == common_risks
 
 
 @pytest.mark.parametrize(
@@ -118,7 +152,14 @@ def test_personal_report_fallback_has_same_schema(personal_inputs, personal_resp
     assert set(report) == {"summary", "review_items", "disclaimer"}
     assert report["summary"]["headline"] == FALLBACK_REPORT_HEADLINE
     assert "내부 오류" not in str(report)
-    evidence = next(item["evidence"] for item in report["review_items"] if item["factor"] == "투자금 회수 기간")
+    assert all(item["factor"].endswith("?") for item in report["review_items"])
+    assert [item["category"] for item in report["review_items"]] == ["투자"] * 3
+    payback_item = next(item for item in report["review_items"] if "투자금 회수" in item["factor"])
+    evidence = payback_item["evidence"]
+    assert "경기도" in evidence
+    assert "부채비율 (주의)" in evidence
+    assert "운영 자금" in payback_item["impact"]
+    assert "본사 공통 진단" in payback_item["impact"]
     assert "보수 회수 불가" in evidence
     assert "평균 75.5개월 (60개월 초과)" in evidence
     assert "입력 대출금 7,000만 원, 연 금리 5.2%, 계산된 월 이자 약 30.33만 원" in report["review_items"][0]["evidence"]
@@ -133,7 +174,8 @@ def test_personal_report_accepts_zero_and_skips_unrelated_loan(personal_inputs):
     assert result["status"] == "mock"
     report = result["report"]
     assert report["summary"]["headline"].startswith("[MOCK]")
-    assert all(item["factor"] != "대출 상환 부담" for item in report["review_items"])
+    assert all("대출" not in item["factor"] for item in report["review_items"])
+    assert [item["category"] for item in report["review_items"]] == ["투자"] * 2
 
 
 def test_personal_report_does_not_call_llm_with_missing_input(personal_inputs):

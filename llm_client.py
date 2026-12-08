@@ -131,7 +131,20 @@ def _real_llm_call(prompt: str) -> str:
 
     model = os.getenv("ANTHROPIC_MODEL", "claude-haiku-5-5").strip()
     max_tokens = int(os.getenv("ANTHROPIC_MAX_TOKENS", "2048"))
+    is_personal_report = prompt.lstrip().startswith("<personalized_report>")
+    if is_personal_report:
+        max_tokens = int(os.getenv("ANTHROPIC_REPORT_MAX_TOKENS", str(max(max_tokens, 4096))))
     client = anthropic.Anthropic(api_key=api_key, timeout=30.0)
+    # Haiku 5.5 defaults to adaptive thinking. These tasks need text within the JSON output budget.
+    model_options = {}
+    if model == "claude-haiku-5-5":
+        model_options["thinking"] = {"type": "disabled"}
+        if is_personal_report:
+            from franchise_checkup.llm_tasks import PERSONAL_REPORT_SCHEMA
+
+            model_options["output_config"] = {
+                "format": {"type": "json_schema", "schema": PERSONAL_REPORT_SCHEMA}
+            }
 
     max_retries = 2
     for attempt in range(max_retries + 1):
@@ -141,7 +154,10 @@ def _real_llm_call(prompt: str) -> str:
                 max_tokens=max_tokens,
                 system=SYSTEM_PROMPT,
                 messages=[{"role": "user", "content": prompt}],
+                **model_options,
             )
+            if getattr(message, "stop_reason", None) == "max_tokens":
+                raise LLMCallError("Claude 응답이 출력 토큰 한도에 도달했습니다.")
             text_blocks = [
                 block.text
                 for block in message.content
