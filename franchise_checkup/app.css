@@ -119,3 +119,347 @@
 [data-testid="stHeadingWithActionElements"] a {
   display: none !important;
 }
+/* Diagnosis v4 — all new layout rules are scoped to result pages. */
+[data-testid="stAppViewContainer"]:has(.st-key-result_navigation) {
+  background:#fff; color:var(--fc-ink);
+}
+[data-testid="stAppViewContainer"]:has(.st-key-result_navigation) .block-container {
+  max-width:1120px; padding:24px 32px 36px;
+}
+[data-testid="stAppViewContainer"]:has(.st-key-result_navigation) .fc-header {
+  color:#123564; padding:8px 0 18px;
+}
+.st-key-result_navigation, .st-key-diagnosis_page {
+  color:#172033;
+}
+.fc-preview-notice {font-size:12px; line-height:20px; padding:7px 12px; border-left:3px solid #c69b45; color:#785a20; background:#fffbeb; border-radius:3px;}
+.st-key-result_navigation [data-testid="stVerticalBlock"] {gap:8px;}
+.st-key-ui_go_explore button {border:0!important; background:transparent!important; color:#52647c!important; padding:0 2px!important; min-height:28px!important; box-shadow:none!important;}
+.st-key-ui_go_explore button p {font-size:13px; font-weight:500;}
+.fc-result-heading {padding:4px 0 6px;}
+.fc-result-heading h1 {font-size:30px; line-height:40px; margin:2px 0 4px; padding:0; letter-spacing:-1.1px; font-weight:750; color:#172033;}
+.fc-result-heading p {font-size:12px; line-height:19px; margin:0; color:#64748b;}
+.st-key-ui_refresh_diagnosis {margin-top:22px;}
+.st-key-ui_refresh_diagnosis button {min-height:34px!important; background:#fff!important; border:1px solid #dce4ed!important; color:#475569!important;}
+.st-key-ui_refresh_diagnosis button p {font-size:12px;}
+.st-key-result_tabs {border-bottom:1px solid #dce4ed; margin-top:6px;}
+.st-key-result_tabs [data-testid="stButton"] button {background:transparent!important; color:#64748b!important; border:0!important; border-bottom:2px solid transparent!important; border-radius:0!important; box-shadow:none!important; min-height:42px!important; padding:8px 3px!important;}
+.st-key-result_tabs [data-testid="stButton"] button p {font-size:14px; font-weight:650;}
+.st-key-result_tabs [data-testid="stButton"] button[kind="primary"] {color:#123564!important; border-bottom-color:#123564!important;}
+.st-key-result_tabs [data-testid="stButton"] button:hover:not(:disabled) {background:#f5f7fa!important; color:#123564!important;}
+.st-key-diagnosis_page [data-testid="stVerticalBlock"] {gap:12px;}
+.st-key-diagnosis_financial {margin-top:6px;}
+.st-key-diagnosis_contract, .st-key-diagnosis_documents {border-top:1px solid #dce4ed; padding-top:24px; margin-top:16px;}
+.fc-diagnosis-heading {display:flex; gap:12px; align-items:flex-start; margin:0 0 6px;}
+.fc-diagnosis-heading > span {color:#315d90; font-size:14px; font-weight:750; line-height:29px; font-variant-numeric:tabular-nums;}
+.fc-diagnosis-heading h2 {color:#172033; font-size:22px; line-height:30px; font-weight:720; letter-spacing:-.6px; margin:0; padding:0;}
+.fc-diagnosis-heading p {color:#64748b; font-size:13px; line-height:21px; margin:3px 0 0;}
+.fc-grade-guide {display:flex; align-items:center; justify-content:flex-end; flex-wrap:wrap; gap:7px; margin:0!important; color:#64748b; font-size:12px;}
+.fc-grade-guide .fc-level {padding:3px 7px; font-size:11px;}
+.fc-diagnosis-grid {display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:14px; align-items:stretch;}
+.fc-diagnosis-card {min-width:0; border:1px solid #dce4ed; border-radius:9px; background:#fff; padding:19px 18px 18px; display:flex; flex-direction:column; gap:7px;}
+.fc-diagnosis-card-head {display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;}
+.fc-diagnosis-card-head h3 {font-size:15px; line-height:22px; color:#334155; margin:0; padding:0; font-weight:700; letter-spacing:-.3px;}
+.fc-diagnosis-value {font-size:30px; line-height:42px; letter-spacing:-1px; font-weight:750; font-variant-numeric:tabular-nums; margin:6px 0 0; color:#172033;}
+.fc-diagnosis-value.high {color:#a52a2a;} .fc-diagnosis-value.medium {color:#92550b;} .fc-diagnosis-value.low {color:#16643c;}
+.fc-diagnosis-fact {font-size:13px; line-height:20px; color:#475569; margin:0!important; font-weight:600;}
+.fc-diagnosis-basis {font-size:12px; line-height:19px; color:#64748b; margin:0!important;}
+.fc-diagnosis-reason {font-size:13px; line-height:22px; color:#475569; border-top:1px solid #e8edf3; padding-top:10px; margin:8px 0 0!important; white-space:pre-wrap; word-break:keep-all; overflow-wrap:anywhere;}
+.fc-diagnosis-note {background:#f6f8fb; border-radius:6px; padding:12px 15px; color:#52647c;}
+.fc-diagnosis-note strong {color:#334155; font-size:13px; line-height:21px;}
+.fc-diagnosis-note p {font-size:12px; line-height:20px; margin:4px 0 0!important; word-break:keep-all;}
+.st-key-diagnosis_page [data-testid="stExpander"] details {border:1px solid #e2e8f0; border-radius:6px; background:#fff; color:#475569;}
+.st-key-diagnosis_page [data-testid="stExpander"] summary p {font-size:13px; line-height:20px;}
+.st-key-diagnosis_page .fc-text {font-size:13px; line-height:22px; color:#475569;}
+.fc-contract-layout {display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.6fr); gap:16px; align-items:stretch;}
+.fc-contract-counts {display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); align-items:center; border-block:1px solid #e2e8f0; padding:14px 0;}
+.fc-contract-counts > div {padding:12px 14px; border-left:1px solid #e2e8f0;}
+.fc-contract-counts > div:first-child {border-left:0;}
+.fc-contract-counts p {font-size:12px; line-height:20px; margin:0 0 6px!important; color:#64748b;}
+.fc-contract-counts strong {font-size:23px; line-height:32px; color:#172033; letter-spacing:-.5px;}
+.fc-contract-counts .fc-count-missing {font-size:14px; color:#64748b;}
+.fc-diagnosis-small {font-size:12px; line-height:20px; color:#64748b; margin:0!important;}
+[class*="st-key-diagnosis_finding_"] {border:1px solid #e2e8f0; border-radius:8px; padding:16px 18px; background:#fff;}
+.fc-finding {display:flex; gap:12px; align-items:flex-start;}
+.fc-finding-index {flex:none; background:#eef3f8; color:#315d90; border-radius:5px; padding:5px 8px; font-size:12px; line-height:19px; font-weight:700;}
+.fc-finding h3 {font-size:16px; line-height:24px; margin:0; padding:0; color:#172033; letter-spacing:-.3px;}
+.fc-finding p {font-size:14px; line-height:23px; color:#475569; margin:5px 0 0!important; white-space:pre-wrap; word-break:keep-all;}
+.st-key-diagnosis_next {background:#f6f8fb; border:1px solid #e2e8f0; border-radius:8px; padding:18px 20px; margin-top:20px;}
+.fc-next-copy h3 {font-size:16px; line-height:24px; margin:0; padding:0; color:#172033;}
+.fc-next-copy p {font-size:13px; line-height:21px; color:#64748b; margin:4px 0 0!important;}
+.st-key-ui_next_simulation {margin-top:6px;}
+.st-key-ui_next_simulation button p {font-size:13px;}
+@media(max-width:760px) {
+  [data-testid="stAppViewContainer"]:has(.st-key-result_navigation) .block-container {padding:20px 16px 32px;}
+  .fc-diagnosis-grid {grid-template-columns:1fr;}
+  .fc-contract-layout {grid-template-columns:1fr;}
+  .fc-grade-guide {justify-content:flex-start;}
+  .fc-result-heading h1 {font-size:26px; line-height:34px;}
+  .st-key-ui_refresh_diagnosis {margin-top:0;}
+}
+
+/* Final V7 — result pages only. Home styles above remain unchanged. */
+[data-testid="stAppViewContainer"]:has(.st-key-result_navigation) {background:#fff;color:#172033;}
+[data-testid="stAppViewContainer"]:has(.st-key-result_navigation) .block-container {max-width:1120px;padding:24px 32px 40px;}
+[data-testid="stAppViewContainer"]:has(.st-key-result_navigation) .fc-header {padding:8px 0 12px;color:#123564;}
+.st-key-result_navigation .fc-compact-brand {display:flex;gap:12px;align-items:baseline;flex-wrap:wrap;}
+.fc-compact-brand h1 {font-size:30px;line-height:40px;letter-spacing:-1px;padding:0;margin:0;color:#172033;}
+.fc-compact-brand span,.fc-compact-brand small {font-size:13px;color:#64748b;}
+.st-key-ui_refresh_diagnosis {margin-top:0;}
+.st-key-result_tabs .st-key-ui_refresh_diagnosis button {border:1px solid #dce4ed!important;border-radius:6px!important;min-height:32px!important;}
+.st-key-investment_subnav button {background:#fff!important;color:#64748b!important;border:1px solid #e2e8f0!important;box-shadow:none!important;}
+.st-key-investment_subnav button[kind="primary"] {background:#edf2f7!important;color:#123564!important;border-color:#edf2f7!important;}
+.st-key-investment_page,.st-key-diagnosis_page {color:#172033;}
+.fc-report-summary {background:#f5f8fb;border-top:3px solid #123564;padding:25px 28px;color:#172033;}
+.fc-summary-grid {display:grid;grid-template-columns:1fr 2fr;gap:24px;}
+.fc-report-summary h2 {font-size:22px;line-height:32px;margin:0 0 20px;padding:0;}
+.fc-report-summary h3 {font-size:17px;line-height:26px;margin:0 0 12px;padding:0;}
+.fc-summary-grid .fc-level {font-size:27px;padding:7px 14px;}
+.fc-report-summary p {font-size:15px;line-height:26px;color:#334155;margin:0 0 8px;white-space:pre-wrap;}
+.fc-report-summary .fc-stat-strip {border-bottom:1px solid #dce4ed;margin:0 0 18px;padding-bottom:16px;}
+.fc-report-toc {background:#f6f8fa;padding:20px 24px;border-radius:8px;margin:4px 0;}
+.fc-report-toc h3 {font-size:17px;line-height:26px;margin:0 0 12px;padding:0;color:#172033;}
+.fc-report-toc a {display:grid;grid-template-columns:26px 1fr 16px;gap:10px;align-items:start;color:#123564!important;font-size:14px;line-height:23px;text-decoration:none!important;padding:7px 0;}
+.fc-report-toc a:hover b {text-decoration:underline;}
+.fc-report-toc a span,.fc-report-toc small {color:#64748b;font-size:13px;}
+.fc-scroll-anchor {scroll-margin-top:24px;height:0;}
+.st-key-diagnosis_financial,.st-key-diagnosis_contract,.st-key-diagnosis_documents,.st-key-diagnosis_sources,.st-key-investment_results,[class*="st-key-personal_item_"] {margin-top:60px!important;padding-top:0!important;border-top:0!important;}
+.st-key-diagnosis_page .fc-diagnosis-heading,.st-key-investment_page .fc-diagnosis-heading {border-bottom:2px solid #123564;padding-bottom:14px;margin-bottom:12px;}
+.fc-report-metric {display:grid;grid-template-columns:minmax(170px, 27%) minmax(0,1fr);gap:30px;padding:24px 0 28px;border-bottom:1px solid #dce4ed;color:#172033;}
+.fc-report-metric h3,.fc-report-copy h4 {font-size:17px;line-height:26px;margin:0 0 8px;padding:0;}
+.fc-report-metric p,.fc-report-copy p {font-size:15px;line-height:26px;margin:0 0 12px;word-break:keep-all;color:#334155;}
+.fc-report-metric .fc-fact {font-size:13px;line-height:22px;}
+.fc-review-tip,.fc-question-box {background:#f0f4f8;padding:18px 20px;border-radius:6px;color:#123564;margin:14px 0 0;}
+.fc-review-tip p,.fc-question-box p {font-size:15px;line-height:25px;color:#334155;margin:7px 0 0;white-space:pre-wrap;}
+.fc-question-box h3 {font-size:18px;line-height:26px;margin:0 0 12px;padding:0;color:#123564;}
+.fc-stat-strip {display:flex;flex-wrap:wrap;gap:22px;align-items:start;}
+.fc-stat-strip > div {flex:1 1 130px;min-width:0;}
+.fc-stat-strip small,.fc-stat-strip strong {display:block;}
+.fc-stat-strip small {font-size:13px;color:#64748b;line-height:21px;}
+.fc-stat-strip strong {font-size:23px;color:#172033;line-height:34px;letter-spacing:-.5px;}
+.st-key-report_inputs {border:1px solid #dce4ed;border-radius:8px;padding:16px 20px;}
+.st-key-report_inputs .fc-stat-strip strong {font-size:16px;line-height:24px;}
+.fc-scope-title {font-size:20px!important;line-height:28px!important;border-bottom:1px solid #dce4ed;padding:0 0 10px!important;margin:24px 0 4px!important;color:#172033;}
+.st-key-diagnosis_page .fc-text,.st-key-investment_page .fc-text {font-size:15px;line-height:27px;color:#334155;}
+@media(max-width:700px) {
+  [data-testid="stAppViewContainer"]:has(.st-key-result_navigation) .block-container {padding:20px 16px 32px;}
+  .fc-summary-grid,.fc-report-metric {grid-template-columns:1fr;gap:16px;}
+  .fc-report-summary,.fc-report-toc {padding:18px;}
+  .st-key-diagnosis_financial,.st-key-diagnosis_contract,.st-key-diagnosis_documents,.st-key-diagnosis_sources,.st-key-investment_results,[class*="st-key-personal_item_"] {margin-top:48px!important;}
+  .fc-compact-brand h1 {font-size:25px;line-height:32px;}
+}
+
+/* V8 — result layout polish. Home styles are unchanged. */
+.st-key-result_navigation .fc-compact-brand {align-items:center;gap:12px;min-height:44px;}
+.st-key-result_navigation .fc-brand-name {font-size:30px;line-height:40px;font-weight:750;letter-spacing:-1px;color:#172033;}
+.st-key-result_navigation .fc-brand-meta {font-size:13px;line-height:22px;color:#64748b;}
+.st-key-result_brand_row [data-testid="stHorizontalBlock"] {align-items:center;}
+.st-key-result_brand_row .st-key-ui_go_explore, .st-key-result_tabs .st-key-ui_refresh_diagnosis {display:flex;justify-content:flex-end;}
+.st-key-result_brand_row .st-key-ui_go_explore [data-testid="stButton"], .st-key-result_tabs .st-key-ui_refresh_diagnosis [data-testid="stButton"] {display:flex;justify-content:flex-end;}
+.st-key-result_tabs {margin-top:4px;}
+.st-key-result_tabs [data-testid="stHorizontalBlock"] {gap:0!important;align-items:center;}
+.st-key-result_tabs [data-testid="stButton"] button {min-height:44px!important;}
+.st-key-result_tabs [data-testid="stButton"] button p {font-size:15px!important;line-height:21px!important;}
+.st-key-result_tabs .st-key-ui_refresh_diagnosis button {min-height:34px!important;padding:5px 12px!important;border:1px solid #dce4ed!important;border-radius:6px!important;}
+.st-key-result_tabs .st-key-ui_refresh_diagnosis button p {font-size:12px!important;font-weight:500!important;}
+.st-key-result_brand_row .st-key-ui_go_explore button p {font-size:13px!important;}
+/* Native vertical gaps already contribute to the total section spacing. */
+.st-key-diagnosis_financial,.st-key-diagnosis_contract,.st-key-diagnosis_documents,.st-key-diagnosis_sources,.st-key-investment_results,[class*="st-key-personal_item_"] {margin-top:44px!important;}
+.fc-diagnosis-heading[id],#diagnosis-summary {scroll-margin-top:24px;}
+.st-key-diagnosis_page .fc-diagnosis-heading,.st-key-investment_page .fc-diagnosis-heading {align-items:baseline;padding-bottom:12px;margin:0 0 12px;}
+.fc-diagnosis-heading > span {line-height:30px;}
+/* Expander content: descriptive headings and aligned label/value pairs. */
+.st-key-diagnosis_page [data-testid="stExpander"] [data-testid="stVerticalBlock"] {gap:12px;}
+.st-key-diagnosis_page [data-testid="stExpander"] .fc-text {margin:0 0 8px!important;font-size:14px;line-height:24px;}
+.st-key-diagnosis_page [data-testid="stExpander"] .fc-detail-heading {font-size:16px!important;line-height:24px!important;color:#172033;margin:12px 0 6px!important;padding:0!important;font-weight:700;}
+.fc-detail-list {display:grid;grid-template-columns:minmax(100px, 22%) minmax(0,1fr);gap:0;margin:4px 0 12px;border-top:1px solid #e2e8f0;}
+.fc-detail-list dt,.fc-detail-list dd {margin:0;padding:9px 12px;border-bottom:1px solid #e2e8f0;font-size:14px;line-height:23px;overflow-wrap:anywhere;}
+.fc-detail-list dt {color:#52647c;background:#f6f8fa;font-weight:600;}
+.fc-detail-list dd {color:#334155;}
+.fc-source-hint {font-size:13px;line-height:22px;color:#64748b;margin:4px 0 0;}
+.fc-source-hint a {color:#123564;text-decoration:underline;}
+/* Keep the question area fully inset, including the last child of a card. */
+[class*="st-key-diagnosis_finding_"] {box-sizing:border-box;padding:20px!important;margin-bottom:8px;}
+.fc-question-box {box-sizing:border-box;margin:8px 0 0!important;padding:20px 22px;}
+.fc-question-box h3 {font-size:17px;line-height:26px;margin:0 0 12px!important;}
+.fc-question-box ul {list-style:none;padding:0!important;margin:0!important;}
+.fc-question-box li {position:relative;padding-left:22px;margin:0 0 10px;font-size:15px;line-height:25px;color:#334155;word-break:keep-all;overflow-wrap:anywhere;}
+.fc-question-box li:last-child {margin-bottom:0;}
+.fc-question-box li::before {content:"";position:absolute;top:8px;left:0;width:10px;height:10px;border:1px solid #64748b;border-radius:2px;}
+.st-key-diagnosis_contract .fc-stat-strip {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:0;padding:14px 0 16px;}
+.st-key-diagnosis_contract .fc-stat-strip > div {padding:0 18px;border-left:1px solid #e2e8f0;}
+.st-key-diagnosis_contract .fc-stat-strip > div:first-child {padding-left:0;border-left:0;}
+.st-key-diagnosis_contract .fc-text {font-size:13px;line-height:23px;color:#64748b;margin:8px 0 0;}
+@media(max-width:700px) {
+  .st-key-result_navigation .fc-brand-name {font-size:24px;line-height:32px;}
+  .st-key-result_navigation .fc-compact-brand {gap:6px 10px;}
+  .st-key-diagnosis_financial,.st-key-diagnosis_contract,.st-key-diagnosis_documents,.st-key-diagnosis_sources,.st-key-investment_results,[class*="st-key-personal_item_"] {margin-top:34px!important;}
+  .st-key-diagnosis_contract .fc-stat-strip {grid-template-columns:repeat(2,minmax(0,1fr));gap:16px 0;}
+  .st-key-diagnosis_contract .fc-stat-strip > div:nth-child(odd) {padding-left:0;border-left:0;}
+  .fc-detail-list {grid-template-columns:minmax(85px,32%) minmax(0,1fr);}
+  .fc-detail-list dt,.fc-detail-list dd {padding:8px;}
+  .fc-question-box {padding:16px;}
+}
+
+/* V9 — common report tables, aligned navigation and consistent inset spacing. */
+.st-key-result_navigation .st-key-result_brand_row {margin-top:8px;}
+.st-key-result_navigation .fc-compact-brand {min-height:42px;align-items:center;}
+.st-key-result_navigation .st-key-ui_go_explore,
+.st-key-result_navigation .st-key-ui_refresh_diagnosis {width:100%;margin:0!important;}
+.st-key-result_navigation .st-key-ui_go_explore button {min-height:42px!important;justify-content:flex-end!important;padding:0 8px!important;}
+.st-key-result_tabs {margin-top:8px;}
+.st-key-result_tabs [data-testid="stHorizontalBlock"] {align-items:stretch!important;gap:12px!important;}
+.st-key-result_tabs [data-testid="stButton"] button {min-height:46px!important;}
+.st-key-result_tabs .st-key-ui_refresh_diagnosis button {min-height:36px!important;max-width:110px; margin-left:auto!important;margin-right:0!important;}
+.st-key-result_tabs .st-key-ui_refresh_diagnosis {padding:5px 0!important;}
+.st-key-result_tabs .st-key-ui_refresh_diagnosis [data-testid="stButton"] {width:100%;justify-content:flex-end!important;}
+/* Tables share identical header, grid, cell padding and type. */
+.fc-table-wrap {width:100%;max-width:100%;overflow-x:auto;border:1px solid #dce4ed;border-radius:8px;margin:4px 0 12px;background:#fff;box-sizing:border-box;}
+.st-key-diagnosis_page .fc-table-wrap table.fc-data-table {width:100%!important;margin:0!important;border:0!important;border-collapse:separate!important;border-spacing:0!important;table-layout:auto;color:#334155;background:#fff;}
+.st-key-diagnosis_page .fc-data-table th,.st-key-diagnosis_page .fc-data-table td {padding:11px 14px!important;font-size:14px!important;line-height:23px!important;text-align:left!important;vertical-align:top!important;border:0!important;border-bottom:1px solid #dce4ed!important;border-right:1px solid #dce4ed!important;word-break:keep-all;overflow-wrap:anywhere;}
+.st-key-diagnosis_page .fc-data-table thead th {background:#f3f6fa!important;color:#334155!important;font-weight:650!important;}
+.st-key-diagnosis_page .fc-data-table tbody td {background:#fff!important;font-weight:400!important;}
+.st-key-diagnosis_page .fc-data-table th:last-child,.st-key-diagnosis_page .fc-data-table td:last-child {border-right:0!important;}
+.st-key-diagnosis_page .fc-data-table tbody tr:last-child td {border-bottom:0!important;}
+/* Native border supplies the card outline; apply inset to the actual inner block. */
+[class*="st-key-diagnosis_finding_"] {border:0!important;padding:0!important;margin-bottom:12px!important;}
+[class*="st-key-diagnosis_finding_"] > [data-testid="stVerticalBlock"],
+[class*="st-key-diagnosis_finding_"][data-testid="stVerticalBlock"] {padding:16px!important;gap:14px!important;box-sizing:border-box;}
+[class*="st-key-diagnosis_finding_"] .fc-question-box {margin:0!important;padding:18px 20px;}
+.st-key-diagnosis_page [data-testid="stExpander"] .fc-detail-heading {margin:6px 0 6px!important;}
+.st-key-diagnosis_sources .fc-scope-title {margin-top:20px!important;}
+.st-key-diagnosis_page .fc-diagnosis-heading,.st-key-investment_page .fc-diagnosis-heading {margin-bottom:8px!important;}
+.st-key-diagnosis_contract .fc-stat-strip {padding-bottom:12px;}
+@media(max-width:700px) {
+  .st-key-result_tabs [data-testid="stHorizontalBlock"] {gap:6px!important;}
+  .st-key-diagnosis_page .fc-data-table th,.st-key-diagnosis_page .fc-data-table td {padding:8px 10px!important;font-size:13px!important;line-height:21px!important;}
+  [class*="st-key-diagnosis_finding_"] > [data-testid="stVerticalBlock"],
+  [class*="st-key-diagnosis_finding_"][data-testid="stVerticalBlock"] {padding:10px!important;}
+}
+
+
+/* V10 — compact navigation, consistent text and visible source tables. */
+.st-key-result_navigation .st-key-result_brand_row {margin-top:6px;}
+.st-key-result_navigation .st-key-result_brand_row [data-testid="stHorizontalBlock"] {align-items:center!important;}
+.st-key-result_navigation .st-key-result_brand_row .fc-compact-brand {min-height:40px;align-items:center;}
+.st-key-result_navigation .st-key-ui_go_explore {display:block!important;width:100%!important;align-self:center;}
+.st-key-result_navigation .st-key-ui_go_explore [data-testid="stButton"] {display:flex!important;justify-content:flex-end!important;width:100%;}
+.st-key-result_navigation .st-key-ui_go_explore button {width:100%!important;min-height:40px!important;padding:0!important;align-items:center!important;justify-content:flex-end!important;}
+.st-key-result_navigation .st-key-ui_go_explore button [data-testid="stMarkdownContainer"] {width:100%;text-align:right!important;}
+.st-key-result_navigation .st-key-ui_go_explore button p {font-size:14px!important;line-height:22px!important;font-weight:500!important;text-align:right!important;margin:0!important;}
+.st-key-result_navigation .st-key-result_tabs {margin-top:2px;}
+.st-key-result_navigation .st-key-result_tabs [data-testid="stHorizontalBlock"] {gap:0!important;align-items:stretch!important;}
+.st-key-result_navigation .st-key-result_tabs button {min-height:44px!important;width:100%!important;padding:9px 8px!important;}
+.st-key-result_navigation .st-key-result_tabs button p {font-size:15px!important;line-height:22px!important;font-weight:650!important;margin:0!important;}
+/* Keep a link in running prose at exactly the same size as its parent. */
+.st-key-diagnosis_page [data-testid="stExpander"] p.fc-text,
+.st-key-diagnosis_page [data-testid="stExpander"] p.fc-source-hint {
+  font-size:14px!important;line-height:24px!important;font-weight:400!important;
+  word-break:keep-all!important;overflow-wrap:break-word!important;
+  margin:0!important;
+}
+.st-key-diagnosis_page [data-testid="stExpander"] p.fc-source-hint a {
+  font:inherit!important;line-height:inherit!important;letter-spacing:inherit!important;
+  color:#123564!important;text-decoration:underline;text-underline-offset:3px;
+}
+.st-key-diagnosis_page [data-testid="stExpander"] p.fc-source-hint {color:#64748b!important;margin-top:2px!important;}
+/* Keep native expander content away from the lower border. */
+.st-key-diagnosis_page [data-testid="stExpander"] [data-testid="stExpanderDetails"] {padding-bottom:18px!important;}
+/* Source tables are part of the same report, not an inset expander. */
+.st-key-diagnosis_sources .st-key-benchmark_sources {margin-top:18px;}
+.st-key-diagnosis_sources .fc-source-title {margin:0 0 8px!important;}
+.st-key-diagnosis_sources .fc-detail-heading {font-size:16px!important;line-height:24px!important;font-weight:650!important;margin:10px 0 4px!important;padding:0!important;color:#172033;}
+.st-key-diagnosis_sources .fc-table-wrap {margin:0 0 8px;}
+@media(max-width:700px) {
+  .st-key-result_navigation .st-key-ui_go_explore button p {font-size:13px!important;}
+  .st-key-result_navigation .st-key-result_tabs button p {font-size:14px!important;}
+  .st-key-diagnosis_sources .st-key-benchmark_sources {margin-top:12px;}
+}
+
+
+/* V11 — diagnosis-only section rhythm and source appendix. */
+.st-key-diagnosis_page { --fc-diagnosis-section-space: 56px; }
+/* The existing Streamlit block gap is additional to this top padding.
+   Use padding rather than margin to prevent collapse or mixed legacy spacing. */
+.st-key-diagnosis_page .st-key-diagnosis_contract,
+.st-key-diagnosis_page .st-key-diagnosis_documents,
+.st-key-diagnosis_page .st-key-diagnosis_sources {
+  margin-top: 0 !important;
+  padding-top: var(--fc-diagnosis-section-space) !important;
+  border-top: 0 !important;
+}
+.st-key-diagnosis_page .st-key-diagnosis_financial { margin-top: 44px !important; }
+/* One consistent heading/body gap for the four main sections. */
+.st-key-diagnosis_page .fc-diagnosis-heading { margin: 0 0 12px !important; }
+.st-key-diagnosis_page .fc-scope-block { margin-top: 20px; }
+.st-key-diagnosis_page .fc-scope-block h3,
+.st-key-diagnosis_page .fc-report-limitations h3 {
+  font-size: 18px !important; line-height: 26px !important;
+  font-weight: 700 !important; color: #172033 !important;
+  margin: 0 0 16px !important; padding: 0 !important; border: 0 !important;
+}
+.st-key-diagnosis_page .fc-scope-grid {
+  display: grid; grid-template-columns: repeat(2,minmax(0,1fr));
+  gap: 0 32px; margin: 0 !important; padding: 0 !important;
+  border-top: 1px solid #dce4ed;
+}
+.st-key-diagnosis_page .fc-scope-grid > div {
+  display: grid; grid-template-columns: minmax(110px, 40%) minmax(0,1fr);
+  align-items: baseline; gap: 12px; padding: 14px 0;
+  border-bottom: 1px solid #dce4ed;
+}
+.st-key-diagnosis_page .fc-scope-grid dt,
+.st-key-diagnosis_page .fc-scope-grid dd {
+  font-size: 14px !important; line-height: 24px !important;
+  margin: 0 !important; padding: 0 !important; word-break: keep-all; overflow-wrap: anywhere;
+}
+.st-key-diagnosis_page .fc-scope-grid dt { color: #64748b; font-weight: 500; }
+.st-key-diagnosis_page .fc-scope-grid dd { color: #334155; font-weight: 500; }
+.st-key-diagnosis_page .fc-report-limitations {
+  margin-top: 20px; padding: 20px 24px; background: #f6f8fa; border-radius: 8px;
+}
+.st-key-diagnosis_page .fc-report-limitations h3 { font-size: 16px !important; margin-bottom: 10px !important; }
+.st-key-diagnosis_page .fc-report-limitations p {
+  font-size: 14px !important; line-height: 24px !important; color: #475569;
+  margin: 0 0 6px !important; word-break: keep-all; overflow-wrap: anywhere;
+}
+.st-key-diagnosis_page .fc-report-limitations p:last-child { margin-bottom: 0 !important; }
+@media(max-width:700px) {
+  .st-key-diagnosis_page { --fc-diagnosis-section-space: 44px; }
+  .st-key-diagnosis_page .st-key-diagnosis_financial { margin-top: 34px !important; }
+  .st-key-diagnosis_page .fc-scope-grid { grid-template-columns: 1fr; }
+  .st-key-diagnosis_page .fc-report-limitations { padding: 16px; }
+}
+
+
+/* V12/V13 — shared subsection typography; source content aligned flush left. */
+.st-key-diagnosis_sources .st-key-diagnosis_source_body {
+  box-sizing: border-box;
+  padding: 0 !important;
+  min-width: 0;
+}
+/* Same typography as the finding title (.fc-h3), not a new heading tier. */
+.st-key-diagnosis_sources .fc-source-title,
+.st-key-diagnosis_page .fc-scope-block h3.fc-h3 {
+  font-size: 18px !important;
+  line-height: 1.5 !important;
+  font-weight: 700 !important;
+  letter-spacing: -.025em !important;
+  color: #172033 !important;
+  margin: 5px 0 8px !important;
+  padding: 0 !important;
+  border: 0 !important;
+}
+.st-key-diagnosis_sources .st-key-benchmark_sources { margin-top: 20px; }
+.st-key-diagnosis_sources .fc-scope-block { margin-top: 20px; }
+@media(max-width:700px) {
+  .st-key-diagnosis_sources .st-key-benchmark_sources { margin-top: 16px; }
+}
+
+/* V13 — separate the limitations note from the source/scope tables. */
+.st-key-diagnosis_sources .fc-report-limitations {
+  margin-top: 40px !important;
+}
+@media (max-width: 700px) {
+  .st-key-diagnosis_sources .fc-report-limitations { margin-top: 28px !important; }
+}
