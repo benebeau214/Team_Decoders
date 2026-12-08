@@ -17,7 +17,7 @@ def state():
 
 @pytest.fixture
 def calls():
-    return {"diagnosis": 0, "simulation": 0, "report": 0}
+    return {"diagnosis": 0, "simulation": 0, "report": 0, "prepare": 0}
 
 
 def conditions(brand="A", loan_rate=5.0):
@@ -30,7 +30,7 @@ def report_data():
 
 
 def result(brand="A", year=2025):
-    return {"brand": brand, "year": year, "payback_df": pd.DataFrame({"scenario": ["보수", "평균", "낙관"], "monthly_net_profit": [0, 100, 200], "payback_months": [float("nan"), 50, 25], "uncertain": [True, False, False]})}
+    return {"ok": True, "brand": brand, "year": year, "payback_df": pd.DataFrame({"scenario": ["보수", "평균", "낙관"], "monthly_net_profit": [0, 100, 200], "payback_months": [float("nan"), 50, 25], "uncertain": [True, False, False], "status": ["unrecoverable", "recoverable", "recoverable"]})}
 
 
 def prepare(s, calls):
@@ -44,6 +44,10 @@ def prepare(s, calls):
         calls["report"] += 1
         return {"status": "success", "report": report_data()}
     u.select_brand(s, "A")
+    def prepare_data(tables, brand):
+        calls["prepare"] += 1
+        return {"brand": brand, "year": 2025, "disc_row": {}, "region_rows": pd.DataFrame()}
+    u.ensure_simulation_data(s, prepare_data)
     u.ensure_diagnosis(s, diagnose)
     return diagnose, simulate, report
 
@@ -51,7 +55,7 @@ def prepare(s, calls):
 def test_brand_only_no_investment(state, calls):
     diagnose, _, _ = prepare(state, calls)
     u.ensure_diagnosis(state, diagnose)
-    assert calls == {"diagnosis": 1, "simulation": 0, "report": 0}
+    assert calls == {"diagnosis": 1, "simulation": 0, "report": 0, "prepare": 1}
     assert state["simulation_result"] is None
 
 
@@ -62,7 +66,7 @@ def test_input_change_never_reanalyzes_brand_or_calls_report(state, calls):
     u.request_report(state, report)
     u.ensure_simulation(state, conditions(loan_rate=7.0), simulate)
     u.ensure_diagnosis(state, diagnose)
-    assert calls == {"diagnosis": 1, "simulation": 2, "report": 1}
+    assert calls == {"diagnosis": 1, "simulation": 2, "report": 1, "prepare": 1}
     assert state["report_result"] is None and state["report_key"] is None
 
 
@@ -72,7 +76,7 @@ def test_rerun_same_combination_reuses(state, calls):
         u.ensure_diagnosis(state, diagnose)
         u.ensure_simulation(state, conditions(), simulate)
         u.request_report(state, report)
-    assert calls == {"diagnosis": 1, "simulation": 1, "report": 1}
+    assert calls == {"diagnosis": 1, "simulation": 1, "report": 1, "prepare": 1}
 
 
 def test_brand_change_discards_previous_combination(state, calls):
@@ -84,7 +88,7 @@ def test_brand_change_discards_previous_combination(state, calls):
     u.ensure_diagnosis(state, diagnose)
     u.select_brand(state, "A")
     u.ensure_diagnosis(state, diagnose)
-    assert calls == {"diagnosis": 3, "simulation": 1, "report": 1}
+    assert calls == {"diagnosis": 3, "simulation": 1, "report": 1, "prepare": 1}
 
 
 def test_navigation_preserves_current_results(state, calls):
@@ -95,7 +99,7 @@ def test_navigation_preserves_current_results(state, calls):
     u.select_brand(state, "A")
     u.ensure_diagnosis(state, diagnose)
     assert state["report_result"] is not None
-    assert calls == {"diagnosis": 1, "simulation": 1, "report": 1}
+    assert calls == {"diagnosis": 1, "simulation": 1, "report": 1, "prepare": 1}
 
 
 def test_fallback_can_retry_and_keeps_calculation(state, calls):
@@ -184,3 +188,90 @@ def test_report_valid_and_empty_items_allowed():
     assert u.valid_report(data)
     data["review_items"] = []
     assert u.valid_report(data)
+
+
+def test_investment_subview_preserves_results(state, calls):
+    _, simulate, report = prepare(state, calls)
+    u.ensure_simulation(state, conditions(), simulate)
+    u.request_report(state, report)
+    state['investment_view'] = 'report'
+    state['investment_view'] = 'simulation'
+    u.ensure_simulation(state, conditions(), simulate)
+    state['investment_view'] = 'report'
+    assert state['report_result'] is not None
+    assert calls == {'diagnosis': 1, 'simulation': 1, 'report': 1, 'prepare': 1}
+    u.select_brand(state, 'B')
+    assert state['investment_view'] == 'simulation'
+    assert state['report_result'] is None
+
+
+def test_structured_simulation_failure(state, calls):
+    _, _, report = prepare(state, calls)
+    u.ensure_simulation(state, conditions(), lambda *a: {'ok': False, 'errors': [{'source':'data','field':'startup_cost','message':'자료 부족'}]})
+    assert state['simulation_result'] is None
+    assert state['simulation_errors'] == [{'source':'data','field':'startup_cost','message':'자료 부족'}]
+    assert state['brand_diagnosis'] is not None
+    u.request_report(state, report)
+    assert calls['report'] == 0
+
+
+def test_new_status_only_frame(state, calls):
+    prepare(state, calls)
+    r = result()
+    r['payback_df'] = r['payback_df'].drop(columns=['uncertain']).assign(status=['unrecoverable','recoverable','recoverable'])
+    u.ensure_simulation(state, conditions(), lambda *a: {'ok': True, **r})
+    assert state['simulation_result'] is not None
+
+
+def test_prepare_is_cached_across_changes_and_retried_only_explicitly(state, calls):
+    diagnose, simulate, report = prepare(state, calls)
+    def should_not_call(*args):
+        pytest.fail("prepared data must be reused")
+    u.ensure_simulation_data(state, should_not_call)
+    u.ensure_simulation(state, conditions(), simulate)
+    u.ensure_simulation(state, conditions(loan_rate=8), simulate)
+    u.ensure_simulation_data(state, should_not_call)
+    assert calls["prepare"] == 1
+    u.select_brand(state, "B")
+    assert state["simulation_brand_data"] is None
+    def fail(*args):
+        calls["prepare"] += 1
+        raise RuntimeError("secret internal error")
+    u.ensure_simulation_data(state, fail)
+    u.ensure_simulation_data(state, should_not_call)
+    assert state["simulation_prepare_error"] and "secret" not in state["simulation_prepare_error"]
+    u.ensure_simulation_data(state, fail, retry=True)
+    assert calls["prepare"] == 3
+
+
+def test_invalid_two_fields_clears_previous_report(state, calls):
+    _, simulate, report = prepare(state, calls)
+    u.ensure_simulation(state, conditions(), simulate)
+    u.request_report(state, report)
+    errors = [dict(source="input",field="deposit",message="보증금 오류"),
+              dict(source="input",field="loan_rate",message="금리 오류")]
+    u.ensure_simulation(state, {**conditions(), "deposit": -100, "loan_rate":150},
+                        lambda *a: {"ok":False,"errors":errors,"payback_df":None})
+    assert state["simulation_errors"] == errors
+    assert state["simulation_result"] is None and state["report_result"] is None
+    assert state["brand_diagnosis"] is not None
+    u.request_report(state, report)
+    assert calls["report"] == 1
+
+
+def test_year_mismatch_stops_calculation(state, calls):
+    _, simulate, report = prepare(state, calls)
+    state["simulation_brand_data"]["year"] = 2024
+    u.ensure_simulation(state, conditions(), simulate)
+    assert calls["simulation"] == 0
+    assert "기준연도" in state["simulation_error"]
+    assert state["brand_diagnosis"] is not None
+
+
+def test_simulation_available_without_diagnosis_for_partial_integration(state, calls):
+    _, simulate, report = prepare(state, calls)
+    state["brand_diagnosis"] = None
+    u.ensure_simulation(state, conditions(), simulate)
+    assert state["simulation_result"] is not None
+    u.request_report(state, report)
+    assert calls["report"] == 0

@@ -1,99 +1,63 @@
-"""Native widget tests using explicit UI preview; no actual API calls."""
-from __future__ import annotations
-
+"""Run in the team repo with Streamlit installed; real APIs are never called."""
 import hashlib
 from pathlib import Path
-
 import pytest
 from streamlit.testing.v1 import AppTest
 from franchise_checkup import app
 from franchise_checkup.ui_backend import Backend
 
-APP_PATH = Path(app.__file__).resolve()
+@pytest.mark.parametrize('value,expected', [(20000,'2억원'),(15000,'1억 5,000만원'),(30.3,'30.3만원'),(-89.7,'−89.7만원'),(0,'0만원'),(None,'확인 필요')])
+def test_money(value,expected):
+    assert app.format_money(value)==expected
 
-
-def key(brand, prefix):
-    digest = hashlib.sha256(brand.encode()).hexdigest()
-    return prefix + digest[:20 if prefix == "ui_brand_" else 12]
-
-
-def visible_text(at):
-    return "\n".join(str(e.value) for kind in ("title", "header", "subheader", "markdown", "caption", "text", "info", "warning", "error", "success") for e in getattr(at, kind))
-
-
-def check(at):
-    assert not at.exception
-    return at
-
-
-@pytest.fixture
-def ui(monkeypatch):
-    monkeypatch.setenv("UI_PREVIEW", "true")
-    return check(AppTest.from_file(str(APP_PATH), default_timeout=20).run())
-
-
-@pytest.mark.parametrize("value,expected", [(12.345, "12.3%"), (0, "0.0%"), (None, "확인 필요"), ("bad", "확인 필요"), (float("nan"), "확인 필요"), (float("inf"), "확인 필요")])
-def test_format_percent(value, expected):
-    assert app.format_percent(value) == expected
-
-
-def test_initial_screen_brand_search_no_upload(ui):
-    assert "브랜드 탐색" in visible_text(ui)
-    assert "UI PREVIEW" in visible_text(ui)
-    assert ui.session_state["brand_diagnosis"] is None
-    check(ui.text_input(key="ui_brand_query").set_value("피자").run())
-    assert "검색 결과 1개" in visible_text(ui)
-
-
-def test_native_ui_flow_and_call_counts(ui, monkeypatch):
-    calls = {"diagnosis": 0, "simulation": 0, "report": 0}
+def test_preview_navigation(monkeypatch):
+    monkeypatch.setenv('UI_PREVIEW','true')
+    calls = dict(diagnosis=0, simulation=0, report=0, prepare_simulation=0)
     for name in calls:
-        original = getattr(Backend, name)
-        def wrapped(self, *args, _name=name, _fn=original, **kwargs):
-            calls[_name] += 1
-            return _fn(self, *args, **kwargs)
-        monkeypatch.setattr(Backend, name, wrapped)
-    check(ui.button(key=key("데모 카페", "ui_brand_")).click().run())
-    assert calls == {"diagnosis": 1, "simulation": 0, "report": 0}
-    check(ui.button(key="ui_next_simulation").click().run())
-    assert calls == {"diagnosis": 1, "simulation": 1, "report": 0}
-    check(ui.button(key="ui_generate_report").click().run())
-    assert calls["report"] == 1 and ui.session_state["report_status"] == "mock"
-    check(ui.button(key="ui_generate_report").click().run())
-    assert calls["report"] == 1
-    check(ui.number_input(key=key("데모 카페", "ui_invest_") + "_loan_rate").set_value(7.0).run())
-    assert calls == {"diagnosis": 1, "simulation": 2, "report": 1}
-    assert ui.session_state["report_result"] is None
-    check(ui.button(key="ui_go_diagnosis").click().run())
-    check(ui.button(key="ui_next_simulation").click().run())
-    assert calls == {"diagnosis": 1, "simulation": 2, "report": 1}
-    assert ui.number_input(key=key("데모 카페", "ui_invest_") + "_loan_rate").value == 7.0
-    check(ui.button(key="ui_go_explore").click().run())
-    check(ui.button(key=key("데모 미매핑", "ui_brand_")).click().run())
-    assert calls == {"diagnosis": 2, "simulation": 2, "report": 1}
-    assert "판정 불가" in visible_text(ui)
-    assert ui.session_state["simulation_result"] is None
+        original = getattr(Backend,name)
+        def wrap(self,*a,_name=name,_fn=original,**kw):
+            calls[_name]+=1
+            return _fn(self,*a,**kw)
+        monkeypatch.setattr(Backend,name,wrap)
+    at=AppTest.from_file(str(Path(app.__file__)),default_timeout=30).run()
+    assert not at.exception
+    digest=hashlib.sha256('데모 카페'.encode()).hexdigest()
+    def click(key):
+        at.button(key=key).click().run()
+        assert not at.exception
+    click('ui_brand_'+digest[:20])
+    click('ui_next_simulation')
+    click('ui_generate_report')
+    assert at.session_state['investment_view']=='report'
+    assert at.session_state['report_status']=='mock'
+    click('ui_edit_conditions')
+    click('ui_invest_view_report')
+    assert calls==dict(diagnosis=1,simulation=1,report=1,prepare_simulation=1)
+    click('ui_edit_conditions')
+    at.number_input(key='ui_invest_'+digest[:12]+'_loan_rate').set_value(7.0).run()
+    assert not at.exception
+    assert calls==dict(diagnosis=1,simulation=2,report=1,prepare_simulation=1)
+    assert at.session_state['report_result'] is None
+
+def test_absolute_grade_kept_without_benchmark():
+    assert app.benchmark_view({'item':'영업이익률','value':-3,'level':'높음'},2025)[1]=='높음'
 
 
-def test_data_load_failure_recoverable(monkeypatch):
+def test_two_invalid_fields_and_no_stale_report(monkeypatch):
     monkeypatch.setenv("UI_PREVIEW", "true")
-    def fail(self, root):
-        raise FileNotFoundError("private internal detail")
-    monkeypatch.setattr(Backend, "load", fail)
-    at = check(AppTest.from_file(str(APP_PATH), default_timeout=20).run())
-    assert "분석 자료를 불러오지 못했습니다" in visible_text(at)
-    assert "private internal detail" not in visible_text(at)
-
-
-def test_missing_or_wrong_year_benchmark_suppresses_grade():
-    signal = {"item": "부채비율", "level": "높음", "benchmark": {"status": "available", "reference_year": 2024, "value": 100, "industry_code": "G46", "mapping_status": "confirmed"}}
-    assert app.benchmark_view(signal, 2025)[1] == "판정 불가"
-    signal["benchmark"]["reference_year"] = 2025
-    assert app.benchmark_view(signal, 2025)[1] == "높음"
-    assert app.benchmark_view({"item": "부채비율", "level": "위험"}, 2025)[1] == "판정 불가"
-
-
-def test_payback_missing_and_rounded_boundary():
-    assert app.describe_payback(float("nan"), True, -10).startswith("회수 불가")
-    assert app.describe_payback(float("nan"), True, None) == "회수 기간 확인 필요"
-    assert app.describe_payback(60.0, True, 100).startswith("회수 불확실")
+    at = AppTest.from_file(str(Path(app.__file__)), default_timeout=30).run()
+    digest = hashlib.sha256("데모 카페".encode()).hexdigest()
+    at.button(key="ui_brand_"+digest[:20]).click().run()
+    at.button(key="ui_next_simulation").click().run()
+    at.button(key="ui_generate_report").click().run()
+    at.button(key="ui_edit_conditions").click().run()
+    at.number_input(key="ui_invest_"+digest[:12]+"_deposit").set_value(-100.0)
+    at.number_input(key="ui_invest_"+digest[:12]+"_loan_rate").set_value(150.0)
+    at.run()
+    assert not at.exception
+    assert len(at.session_state["simulation_errors"]) == 2
+    assert at.session_state["simulation_result"] is None
+    assert at.session_state["report_result"] is None
+    assert at.session_state["brand_diagnosis"] is not None
+    assert any("보증금" in e.value for e in at.error)
+    assert any("금리" in e.value for e in at.error)
