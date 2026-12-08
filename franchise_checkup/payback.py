@@ -24,6 +24,41 @@ def calc_payback_months(investment: float, profit: float) -> float:
     return investment / profit
 
 
+def calc_total_investment(
+    startup_cost: float, deposit: float, key_money: float
+) -> float:
+    """Calculate the total amount to recover: startup cost + deposit + key money.
+
+    Args:
+        startup_cost: The franchise startup cost.
+        deposit: The lease deposit.
+        key_money: The key money paid for the store.
+
+    Returns:
+        The total investment amount.
+
+    Raises:
+        None.
+    """
+    return startup_cost + deposit + key_money
+
+
+def calc_monthly_interest(loan_amount: float, loan_rate: float) -> float:
+    """Calculate the monthly loan interest.
+
+    Args:
+        loan_amount: The startup loan amount.
+        loan_rate: The annual interest rate in percent (e.g. 5.2 for 5.2%).
+
+    Returns:
+        The monthly interest amount.
+
+    Raises:
+        None.
+    """
+    return loan_amount * loan_rate / 100 / 12
+
+
 def simulate_payback(
     disc_row: dict, user_input: dict, scenarios: dict
 ) -> pd.DataFrame:
@@ -38,7 +73,7 @@ def simulate_payback(
         A DataFrame with scenario results in input order.
 
     Raises:
-        ValueError: 평균매출이 없거나 0 이하, 창업비용이 없거나 음수,
+        ValueError: 평균매출이 없거나 0 이하, 창업비용이 없거나 NaN·무한대·음수,
             user_input 값이 없거나 음수, 시나리오가 비어 있는 경우.
     """
     if (
@@ -51,6 +86,8 @@ def simulate_payback(
     if (
         "startup_cost" not in disc_row
         or disc_row["startup_cost"] is None
+        # CSV 빈칸은 NaN으로 읽히고 NaN < 0은 False라 통과하므로 따로 막는다.
+        or not math.isfinite(disc_row["startup_cost"])
         or disc_row["startup_cost"] < 0
     ):
         raise ValueError("창업비용 없음")
@@ -65,11 +102,11 @@ def simulate_payback(
     if not scenarios:
         raise ValueError("시나리오 없음")
 
-    total_investment = (
-        disc_row["startup_cost"] + user_input["deposit"] + user_input["key_money"]
+    total_investment = calc_total_investment(
+        disc_row["startup_cost"], user_input["deposit"], user_input["key_money"]
     )
-    monthly_interest = (
-        user_input["loan_amount"] * user_input["loan_rate"] / 100 / 12
+    monthly_interest = calc_monthly_interest(
+        user_input["loan_amount"], user_input["loan_rate"]
     )
     monthly_sales = disc_row["avg_annual_sales"] / 12
 
