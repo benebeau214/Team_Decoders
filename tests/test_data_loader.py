@@ -4,11 +4,13 @@ from io import BytesIO
 import pandas as pd
 import pytest
 
+import franchise_checkup.data_loader as data_loader
 from franchise_checkup.data_loader import (
     CSV_NAMES,
     REQUIRED_COLUMNS,
     DataLoadError,
     load_csv_table,
+    load_default_tables,
     load_tables_from_uploads,
     validate_user_input,
     select_avg_sales,
@@ -259,6 +261,107 @@ def test_load_tables_from_uploads_malformed_csv_raises_data_load_error():
 
     with pytest.raises(DataLoadError, match="hq_financials.csv"):
         load_tables_from_uploads(files)
+
+
+# 5. load_default_tables
+
+def _write_default_csv_set(data_dir):
+    data_dir.mkdir(parents=True, exist_ok=True)
+    for name, columns in REQUIRED_COLUMNS.items():
+        values = ["값" for _ in columns]
+        (data_dir / name).write_text(
+            ",".join(columns) + "\n" + ",".join(values) + "\n",
+            encoding="utf-8",
+        )
+
+
+def test_load_default_tables_uses_project_default_directory(tmp_path, monkeypatch):
+    default_dir = tmp_path / "data"
+    _write_default_csv_set(default_dir)
+    monkeypatch.setattr(data_loader, "DEFAULT_DATA_DIR", default_dir)
+    monkeypatch.delenv("FRANCHISE_DATA_DIR", raising=False)
+
+    result = load_default_tables()
+
+    assert list(result) == list(CSV_NAMES)
+    assert all(isinstance(table, pd.DataFrame) for table in result.values())
+
+
+def test_load_default_tables_accepts_explicit_data_directory(tmp_path, monkeypatch):
+    data_dir = tmp_path / "private-real-data"
+    environment_dir = tmp_path / "environment-data"
+    _write_default_csv_set(data_dir)
+    _write_default_csv_set(environment_dir)
+    monkeypatch.setenv("FRANCHISE_DATA_DIR", str(environment_dir))
+
+    result = load_default_tables(data_dir)
+
+    assert list(result) == list(CSV_NAMES)
+    assert result["audit_notes.csv"].iloc[0]["note_text"] == "값"
+
+
+def test_load_default_tables_uses_environment_data_directory(tmp_path, monkeypatch):
+    environment_dir = tmp_path / "environment-data"
+    _write_default_csv_set(environment_dir)
+    monkeypatch.setenv("FRANCHISE_DATA_DIR", str(environment_dir))
+
+    result = load_default_tables()
+
+    assert list(result) == list(CSV_NAMES)
+    assert result["audit_notes.csv"].iloc[0]["note_text"] == "값"
+
+
+def test_load_default_tables_rejects_missing_environment_directory(
+    tmp_path, monkeypatch
+):
+    missing_dir = tmp_path / "missing-environment-data"
+    monkeypatch.setenv("FRANCHISE_DATA_DIR", str(missing_dir))
+
+    with pytest.raises(DataLoadError, match="기본 데이터 디렉터리"):
+        load_default_tables()
+
+
+def test_load_default_tables_rejects_missing_data_directory(tmp_path):
+    missing_dir = tmp_path / "missing-data"
+
+    with pytest.raises(DataLoadError, match="기본 데이터 디렉터리"):
+        load_default_tables(missing_dir)
+
+
+def test_load_default_tables_reports_all_missing_files(tmp_path):
+    data_dir = tmp_path / "data"
+    _write_default_csv_set(data_dir)
+    (data_dir / "audit_notes.csv").unlink()
+    (data_dir / "region_sales.csv").unlink()
+
+    with pytest.raises(DataLoadError) as error:
+        load_default_tables(data_dir)
+
+    message = str(error.value)
+    assert "audit_notes.csv" in message
+    assert "region_sales.csv" in message
+
+
+def test_load_default_tables_names_file_and_missing_column(tmp_path):
+    data_dir = tmp_path / "data"
+    _write_default_csv_set(data_dir)
+    missing_column = "total_liabilities"
+    columns = [
+        column
+        for column in REQUIRED_COLUMNS["hq_financials.csv"]
+        if column != missing_column
+    ]
+    (data_dir / "hq_financials.csv").write_text(
+        ",".join(columns) + "\n" + ",".join("값" for _ in columns) + "\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(DataLoadError) as error:
+        load_default_tables(data_dir)
+
+    message = str(error.value)
+    assert "hq_financials.csv" in message
+    assert missing_column in message
 
 
 

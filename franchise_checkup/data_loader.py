@@ -3,8 +3,10 @@ import math
 from pandas.errors import EmptyDataError, ParserError
 import csv
 import math
+import os
 from io import StringIO
 from collections.abc import Iterable
+from pathlib import Path
 from typing import Any
 
 CSV_NAMES = (
@@ -30,9 +32,60 @@ REQUIRED_COLUMNS = {
     "disclosure_clauses.csv": ["brand", "year", "clause_text"],
 }
 
+DEFAULT_DATA_DIR = Path(__file__).resolve().parents[1] / "data"
+DEFAULT_DATA_ENV_VAR = "FRANCHISE_DATA_DIR"
+
 
 class DataLoadError(Exception):
-    """업로드 CSV를 읽거나 검증할 수 없을 때 발생하는 예외."""
+    """업로드 또는 기본 CSV를 읽거나 검증할 수 없을 때 발생하는 예외."""
+
+
+def load_default_tables(
+    data_dir: str | Path | None = None,
+) -> dict[str, pd.DataFrame]:
+    """저장소의 기본 CSV 5종을 읽어 파일명별 데이터프레임으로 반환한다.
+
+    경로는 명시적인 ``data_dir``, ``FRANCHISE_DATA_DIR`` 환경변수,
+    프로젝트의 ``data/`` 디렉터리 순으로 선택한다. 따라서 배포 환경에서는
+    코드를 변경하지 않고 환경변수로 별도 데이터 디렉터리를 지정할 수 있다.
+
+    Args:
+        data_dir: CSV 5종이 있는 디렉터리. 생략하면 환경변수를 확인한 뒤
+            값이 없을 때 ``DEFAULT_DATA_DIR``을 사용한다.
+
+    Raises:
+        DataLoadError: 데이터 디렉터리·필수 파일·필수 열 또는 CSV 형식에
+            문제가 있는 경우.
+    """
+    try:
+        configured_dir = data_dir
+        if configured_dir is None:
+            configured_dir = os.getenv(DEFAULT_DATA_ENV_VAR) or DEFAULT_DATA_DIR
+        root = Path(configured_dir).expanduser()
+    except TypeError as error:
+        raise DataLoadError("기본 데이터 경로 형식을 확인할 수 없습니다.") from error
+
+    if not root.is_dir():
+        raise DataLoadError(f"기본 데이터 디렉터리를 찾을 수 없습니다: {root}")
+
+    missing_files = [name for name in CSV_NAMES if not (root / name).is_file()]
+    if missing_files:
+        raise DataLoadError(
+            f"기본 데이터 필수 파일이 누락되었습니다: {', '.join(missing_files)}"
+        )
+
+    tables: dict[str, pd.DataFrame] = {}
+    for name in CSV_NAMES:
+        try:
+            tables[name] = load_csv_table(
+                str(root / name),
+                REQUIRED_COLUMNS[name],
+            )
+        except (OSError, ValueError) as error:
+            raise DataLoadError(
+                f"기본 데이터 {name}을(를) 불러올 수 없습니다: {error}"
+            ) from error
+    return tables
 
 
 def load_tables_from_uploads(
