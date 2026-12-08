@@ -73,7 +73,7 @@ def test_structured_report_rendering(monkeypatch):
     monkeypatch.setenv("UI_PREVIEW", "true")
     def report(self, *args):
         return {"status": "mock", "report": {"summary": {"headline": "개인별 요약", "common_risks": ["공통 확인 사항"]},
-                "review_items": [{"category": "재무", "factor": "대출 상환 부담", "impact": "상환 일정을 확인하세요.",
+                "review_items": [{"category": "투자", "factor": "대출 상환 부담", "impact": "상환 일정을 확인하세요.",
                                   "evidence": "문자열 근거 전체", "questions": ["상환 기간은?"]}],
                 "disclaimer": "법률·투자 자문이 아닙니다."}}
     monkeypatch.setattr(Backend, "report", report)
@@ -87,6 +87,7 @@ def test_structured_report_rendering(monkeypatch):
     rendered = "\n".join(x.value for x in at.markdown)
     assert "개인별 요약" in rendered and "공통 확인 사항" in rendered
     assert "<li>문자열 근거 전체</li>" in rendered
+    assert '<span class="fc-personal-category">투자</span>' in rendered
 
 
 def test_source_year_and_financial_comparison_precision():

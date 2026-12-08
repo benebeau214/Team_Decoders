@@ -284,6 +284,15 @@ def structured_report_data():
             "disclaimer": "법률·투자 자문이 아닙니다."}
 
 
+@pytest.mark.parametrize(
+    "category", ["재무", "투자", "계약", "문서"]
+)
+def test_current_report_schema_accepts_all_categories(category):
+    data = structured_report_data()
+    data["review_items"][0]["category"] = category
+    assert u.valid_report(data)
+
+
 def test_current_report_schema_keeps_headline_risks_and_whole_evidence():
     data = structured_report_data()
     assert u.valid_report(data)

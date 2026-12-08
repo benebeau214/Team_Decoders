@@ -166,11 +166,11 @@ def valid_report(report: Any) -> bool:
                 or not nonempty(summary["headline"])
                 or not text_list(summary["common_risks"], allow_empty=True)):
             return False
-        categories = ("재무", "계약", "문서")
     else:
         if not nonempty(summary):
             return False
-        categories = ("재무", "투자", "계약", "문서")
+    
+    categories = ("재무", "투자", "계약", "문서")
     if not nonempty(report["disclaimer"]) or not isinstance(report["review_items"], list):
         return False
     for item in report["review_items"]:
