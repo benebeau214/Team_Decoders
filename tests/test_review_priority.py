@@ -211,6 +211,31 @@ def test_run_brand_diagnosis_returns_priority_without_user_input(references):
     assert llm.calls == 2  # 감사 주석 1회 + 계약 조항 1회, 맞춤 보고서 호출 없음
 
 
+def test_run_brand_diagnosis_returns_ui_keys(references):
+    """UI(app.py)가 읽는 overall_level·overall_reason·signals·benchmark 원본을 함께 준다."""
+    result = run_brand_diagnosis(_tables(), references, BRAND, CountingLLM())
+    assert result["overall_level"] == result["review_priority"]["level"] == "보통"
+    assert "부채비율" in result["overall_reason"]
+    signals = {signal["item"]: signal for signal in result["signals"]}
+    assert list(signals) == ["부채비율", "영업이익률", "자본잠식"]
+    assert signals["부채비율"]["level"] == "보통"
+    assert signals["부채비율"]["value"] == pytest.approx(300.0)
+    assert signals["영업이익률"]["level"] == "낮음"
+    assert signals["자본잠식"]["value"] == "정상"
+    # benchmark는 get_brand_benchmark 원본이라 UI가 항목별 기준값·출처를 붙일 수 있다.
+    benchmark = result["benchmark"]
+    assert benchmark["reference_year"] == YEAR
+    assert benchmark["metrics"]["debt_ratio"] == pytest.approx(104.50)
+    assert {source["metric"] for source in benchmark["sources"]} >= {"debt_ratio", "operating_margin"}
+
+
+def test_run_brand_diagnosis_unjudged_shows_data_check_for_ui(references):
+    result = run_brand_diagnosis(_tables(year=2024), references, BRAND, CountingLLM())
+    assert result["review_priority"]["level"] is None
+    assert result["overall_level"] == "자료 확인 필요"
+    assert "자료를 확인" in result["overall_reason"]
+
+
 def test_run_brand_diagnosis_year_mismatch_flags_data_check(references):
     """분석연도와 기준자료 연도가 다르면 다른 연도 기준을 빌려 쓰지 않는다."""
     result = run_brand_diagnosis(_tables(year=2024), references, BRAND, CountingLLM())
@@ -260,7 +285,7 @@ def real_tables():
     return load_default_tables(DEFAULT_DATA_DIR)
 
 
-# 도미노피자·D는 정보공개서가 2024년까지라 공통 기준연도가 2024년인데,
+# 도미노피자·투썸플레이스는 정보공개서가 2024년까지라 공통 기준연도가 2024년인데,
 # brand_industry_map.csv의 analysis_year가 2025라 get_brand_benchmark가 기준값을 주지 않는다.
 # 2024년 업종 종합값을 쓰면 둘 다 '낮음'이다. 기준자료 담당과 연도 규칙을 정한 뒤 xfail을 지운다.
 _YEAR_MAPPING_ISSUE = pytest.mark.xfail(

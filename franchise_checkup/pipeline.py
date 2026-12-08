@@ -383,6 +383,37 @@ def _priority_benchmark(benchmark: dict[str, Any]) -> dict[str, Any] | None:
     }
 
 
+# judge_review_priority의 항목 이름 중 UI(app.py) 표시 이름과 다른 것.
+_UI_SIGNAL_NAMES = {"자본 상태": "자본잠식"}
+
+
+def _diagnosis_signals(review_priority: dict[str, Any]) -> list[dict[str, Any]]:
+    """검토 필요도 항목을 UI가 읽는 signals 목록으로 바꾼다.
+
+    항목별 업종 기준값·출처는 UI의 attach_benchmarks가 benchmark 원본에서 붙이므로
+    여기서는 이름·판정·값·사유만 담는다.
+    """
+    return [
+        {
+            "item": _UI_SIGNAL_NAMES.get(item["item"], item["item"]),
+            "level": item["level"],
+            "value": item["value"],
+            "reason": item["reason"],
+        }
+        for item in review_priority["items"]
+    ]
+
+
+def _overall_reason(review_priority: dict[str, Any]) -> str:
+    """종합 검토 필요도의 근거 문장을 만든다."""
+    level = review_priority["level"]
+    if level is None:
+        return "일부 재무 지표나 업종 기준자료가 없어 종합 검토 필요도를 판정하지 않았습니다. 자료를 확인해 주세요."
+    if level == "낮음":
+        return "부채비율·영업이익률이 업종 종합값 기준을 충족하고 자본잠식이 없습니다."
+    return " ".join(item["reason"] for item in review_priority["items"] if item["level"] == level)
+
+
 def run_brand_diagnosis(
     tables: dict[str, pd.DataFrame],
     reference_tables: dict[str, pd.DataFrame] | None,
@@ -403,9 +434,12 @@ def run_brand_diagnosis(
 
     Returns:
         brand, year, year_summary, fin_row, disc_row, ratios, review_priority,
-        termination_rate, benchmark, freshness, review_flags, audit_text,
-        clause_text, warnings 키를 가진 dict. review_priority는
-        judge_review_priority의 반환값이다.
+        termination_rate, overall_level, overall_reason, signals, benchmark,
+        freshness, review_flags, audit_text, clause_text, warnings 키를 가진 dict.
+        review_priority는 judge_review_priority의 반환값이다.
+        overall_level·overall_reason·signals는 UI 표시용으로 같은 판정을 옮긴 것이며,
+        판정 불가면 overall_level은 "자료 확인 필요"다. benchmark는
+        get_brand_benchmark 반환값 원본이다.
 
     Raises:
         PipelineError: 지원 대상 외 브랜드, 분석 모듈 import 실패,
@@ -482,6 +516,10 @@ def run_brand_diagnosis(
         "brand": brand, "year": year, "year_summary": year_summary,
         "fin_row": fin_row, "disc_row": disc_row, "ratios": ratios,
         "review_priority": review_priority, "termination_rate": termination_rate,
+        # UI(app.py) 표시용 키. 판정 내용은 review_priority와 같다.
+        "overall_level": review_priority["level"] or "자료 확인 필요",
+        "overall_reason": _overall_reason(review_priority),
+        "signals": _diagnosis_signals(review_priority),
         "benchmark": benchmark, "freshness": freshness, "review_flags": review_flags,
         "audit_text": audit.get("note_text") if audit is not None else None,
         "clause_text": clauses.get("clause_text") if clauses is not None else None,
