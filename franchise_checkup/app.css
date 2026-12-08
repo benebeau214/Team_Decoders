@@ -578,3 +578,8 @@
   .st-key-investment_page .st-key-report_inputs {padding:16px 16px 22px!important;}
   .st-key-report_inputs .fc-stat-strip {padding-bottom:6px!important;}
 }
+
+/* V17 — native Streamlit chart, simulation validation. */
+.st-key-simulation_chart {margin-top:var(--fc-sim-space, 24px)!important;}
+.st-key-simulation_chart > [data-testid="stVerticalBlock"] {gap:8px!important;}
+.st-key-investment_inputs [data-testid="stAlert"] {margin:4px 0 6px;}

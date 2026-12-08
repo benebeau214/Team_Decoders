@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import math
 import pandas as pd
 
 
@@ -30,28 +31,23 @@ class Backend:
                 "franchise_disclosure.csv": pd.DataFrame({"brand": ["데모 카페", "데모 피자", "데모 미매핑"], "year": [2025]*3}),
                 "region_sales.csv": pd.DataFrame({"region": ["서울특별시", "경기도", "전국"]}),
             }
-        from franchise_checkup import pipeline, data_loader
-        loader = getattr(data_loader, "load_default_tables", None) or getattr(pipeline, "load_default_tables", None)
-        benchmark_loader = getattr(data_loader, "load_benchmark_tables", None) or getattr(pipeline, "load_benchmark_tables", None)
-        if not callable(loader) or not callable(benchmark_loader):
-            raise PendingIntegration("최신 기본 데이터/기준자료 로더 연결 필요")
-        self.tables = loader(root / "data")
-        self.benchmarks = benchmark_loader(root / "data")
+        from franchise_checkup import data_loader
+        # Both base and reference data must use the same directory. No implicit
+        # fallback to demo data if a production path fails.
+        directory = os.getenv("FRANCHISE_DATA_DIR", "").strip()
+        if directory:
+            self.tables = data_loader.load_default_tables(directory)
+            self.benchmarks = data_loader.load_reference_tables(directory)
+        else:
+            self.tables = data_loader.load_default_tables()
+            self.benchmarks = data_loader.load_reference_tables()
         return self.tables
 
     def brands(self, tables: dict) -> list[str]:
         if self.preview:
             return tables["hq_financials.csv"]["brand"].tolist()
-        from franchise_checkup.pipeline import supported_brands
-        # Proposed loader contract: mapping of CSV filename to DataFrame.
-        if not isinstance(self.benchmarks, dict):
-            raise PendingIntegration("기준자료 반환 계약 확인 필요")
-        industry = self.benchmarks.get("brand_industry_map.csv")
-        if industry is None:
-            industry = self.benchmarks.get("industry_map")
-        if industry is None:
-            raise PendingIntegration("업종 매핑 테이블 확인 필요")
-        return supported_brands(tables, industry)
+        from franchise_checkup.data_loader import supported_brands
+        return supported_brands(self.benchmarks)
 
     def regions(self, tables: dict) -> list[str]:
         if self.preview:
@@ -78,37 +74,37 @@ class Backend:
         if not callable(fn):
             raise PendingIntegration("run_brand_diagnosis 미연결")
         result = fn(tables, self.benchmarks, brand, llm_call)
-        return result
+        # Only normalize the already implemented reference-data contract.
+        # The diagnosis grade and its reason remain backend-owned.
+        if not isinstance(result, dict) or result.get("year") is None:
+            return result
+        from franchise_checkup.data_loader import get_brand_benchmark
+        benchmark = result.get("benchmark")
+        if not isinstance(benchmark, dict):
+            benchmark = get_brand_benchmark(brand, int(result["year"]), self.benchmarks)
+        return attach_benchmarks(result, benchmark)
 
-    def validate(self, raw: dict) -> dict:
+    def prepare_simulation(self, tables: dict, brand: str) -> dict:
         if self.preview:
-            import math
-            values = dict(raw)
-            for key in ("deposit", "key_money", "loan_amount", "loan_rate"):
-                value = float(raw[key])
-                if not math.isfinite(value) or value < 0 or (key == "loan_rate" and value > 100):
-                    raise ValueError("잘못된 투자 조건")
-                values[key] = value
-            return values
-        from franchise_checkup.data_loader import validate_user_input
-        return validate_user_input(raw)
+            diagnosis = _preview_diagnosis(brand)
+            return {"brand": brand, "year": diagnosis["year"],
+                    "disc_row": diagnosis["disc_row"], "region_rows": tables["region_sales.csv"], "warnings": []}
+        from franchise_checkup.pipeline import prepare_simulation_data
+        return prepare_simulation_data(tables, brand)
 
-    def simulation(self, diagnosis: dict, user_input: dict) -> dict:
+    def simulation(self, brand_data: dict, user_input: dict) -> dict:
         if self.preview:
-            return _preview_simulation(diagnosis, user_input)
-        from franchise_checkup import pipeline
-        fn = getattr(pipeline, "run_investment_simulation", None)
-        if not callable(fn):
-            raise PendingIntegration("run_investment_simulation 미연결")
-        prepare = getattr(pipeline, "prepare_simulation_data", None)
-        if not callable(prepare):
-            raise PendingIntegration("prepare_simulation_data 미연결")
-        brand_data = prepare(self.tables, diagnosis["brand"])
-        if brand_data.get("year") != diagnosis["year"]:
-            raise ValueError("진단과 시뮬레이션 기준연도 불일치")
-        result = fn(brand_data, user_input)
+            errors = preview_input_errors(user_input)
+            if errors:
+                return {"ok": False, "errors": errors, "payback_df": None}
+            return _preview_simulation(brand_data, user_input)
+        from franchise_checkup.pipeline import run_investment_simulation, PAYBACK_SCENARIOS
+        result = run_investment_simulation(brand_data, user_input)
         if isinstance(result, dict):
-            return {"brand": diagnosis["brand"], "year": brand_data["year"], "startup_cost": (brand_data.get("disc_row") or {}).get("startup_cost"), **result}
+            return {**result, "_backend_result": result, "brand": brand_data["brand"], "year": brand_data["year"],
+                    "startup_cost": brand_data["disc_row"].get("startup_cost"),
+                    "scenarios": PAYBACK_SCENARIOS,
+                    "warnings": brand_data.get("warnings", [])}
         return result
 
     def report(self, diagnosis: dict, simulation: dict, user_input: dict) -> dict:
@@ -119,11 +115,55 @@ class Backend:
         fn = getattr(llm_tasks, "write_personalized_report", None)
         if not callable(fn):
             raise PendingIntegration("write_personalized_report 미연결")
-        result = fn(diagnosis, simulation, user_input, llm_call)
+        result = fn(diagnosis.get("_backend_result", diagnosis),
+                    simulation.get("_backend_result", simulation), user_input, llm_call)
         # No guessing success from report text. Status is a proposed Python contract.
         if isinstance(result, dict) and result.get("status") == "success" and USE_MOCK:
             result = {**result, "status": "mock"}
         return result
+
+
+def attach_benchmarks(diagnosis: dict, benchmark: dict) -> dict:
+    """Adapt the verified reference contract, not the pending grading contract."""
+    keys = {"부채비율": "debt_ratio", "영업이익률": "operating_margin"}
+    sources = {row.get("metric"): row for row in benchmark.get("sources", [])}
+    signals = []
+    for signal in diagnosis.get("signals", []):
+        metric = keys.get(signal.get("item"))
+        if metric is None:
+            signals.append(signal)
+            continue
+        aggregate = benchmark.get("metrics", {}).get(metric)
+        median = benchmark.get("medians", {}).get(metric)
+        source = sources.get(metric, {})
+        # Overall available=False can mean just one of two metrics is missing.
+        same_year = str(benchmark.get("reference_year")) == str(diagnosis.get("year"))
+        def usable(value):
+            try:
+                return value is not None and math.isfinite(float(value))
+            except (TypeError, ValueError, OverflowError):
+                return False
+        bench = {"status": "available" if same_year and usable(aggregate) else "unavailable",
+                 "aggregate": aggregate if same_year else None,
+                 "median": median if same_year else None,
+                 **{k: benchmark.get(k) for k in ("industry_code", "industry_name", "mapping_status", "reference_year")},
+                 **{k: source.get(k) for k in ("source_file", "source_url", "source_note")}}
+        signals.append({**signal, "benchmark": bench})
+    warnings = list(dict.fromkeys([*diagnosis.get("warnings", []), *benchmark.get("warnings", [])]))
+    return {**diagnosis, "_backend_result": diagnosis, "benchmark": benchmark, "signals": signals, "warnings": warnings}
+
+
+def preview_input_errors(raw):
+    """Preview-only validation; production uses the simulation backend."""
+    import math
+    errors = []
+    for field, label in (("deposit", "보증금"), ("key_money", "권리금"),
+                         ("loan_amount", "대출금"), ("loan_rate", "대출 금리")):
+        value = raw.get(field)
+        if not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0 or (field == "loan_rate" and value > 100):
+            message = "대출 금리는 0% 이상 100% 이하로 입력해 주세요." if field == "loan_rate" else f"{label} 값은 0 이상의 숫자로 입력해 주세요."
+            errors.append({"source": "input", "field": field, "message": message})
+    return errors
 
 
 def _preview_diagnosis(brand: str) -> dict:
@@ -148,10 +188,12 @@ def _preview_diagnosis(brand: str) -> dict:
 def _preview_simulation(diagnosis: dict, user_input: dict) -> dict:
     # Existing team calculation functions, with explicitly synthetic inputs.
     from franchise_checkup.payback import simulate_payback
-    PAYBACK_SCENARIOS = {"보수": {"sales_factor": .8, "margin": .05}, "평균": {"sales_factor": 1., "margin": .10}, "낙관": {"sales_factor": 1.2, "margin": .15}}
+    from franchise_checkup.pipeline import PAYBACK_SCENARIOS
     disc = diagnosis["disc_row"]
+    frame = simulate_payback(disc, user_input, PAYBACK_SCENARIOS)
+    frame["status"] = ["unrecoverable" if pd.isna(m) else "long_term" if u else "recoverable" for m, u in zip(frame["payback_months"], frame["uncertain"])]
     return {"brand": diagnosis["brand"], "year": diagnosis["year"],
-            "payback_df": simulate_payback(disc, user_input, PAYBACK_SCENARIOS),
+            "payback_df": frame,
             "avg_sales_info": {"value": disc["avg_annual_sales"], "basis": "가상 전국 매출"},
             "scenarios": PAYBACK_SCENARIOS, "startup_cost": disc["startup_cost"],
             "total_investment": disc["startup_cost"] + user_input["deposit"] + user_input["key_money"],
