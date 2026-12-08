@@ -9,6 +9,7 @@ logger = logging.getLogger(__name__)
 INPUT_FIELDS = ("brand", "region", "deposit", "key_money", "loan_amount", "loan_rate", "user_type")
 DEFAULTS = {
     "tables": None, "load_error": None, "current_view": "explore",
+    "benchmark_tables": None, "investment_view": "simulation", "simulation_errors": None,
     "selected_brand": None, "diagnosis_brand": None, "brand_diagnosis": None,
     "diagnosis_error": None, "user_input": None, "simulation_key": None,
     "simulation_result": None, "simulation_error": None, "report_key": None,
@@ -28,7 +29,7 @@ def clear_report(state: MutableMapping) -> None:
 
 
 def clear_simulation(state: MutableMapping) -> None:
-    for key in ("simulation_key", "simulation_result", "simulation_error"):
+    for key in ("simulation_key", "simulation_result", "simulation_error", "simulation_errors"):
         state[key] = None
     clear_report(state)
 
@@ -43,6 +44,7 @@ def select_brand(state: MutableMapping, brand: str) -> None:
     if state["selected_brand"] != brand:
         clear_diagnosis(state)
         state["selected_brand"] = brand
+        state["investment_view"] = "simulation"
     state["current_view"] = "diagnosis"
 
 
@@ -87,7 +89,11 @@ def ensure_simulation(state: MutableMapping, user_input: dict, calculate: Callab
     state["simulation_key"] = key
     try:
         result = calculate(diagnosis, user_input)
-        required = {"scenario", "monthly_net_profit", "payback_months", "uncertain"}
+        if isinstance(result, dict) and result.get("ok") is False:
+            state["simulation_errors"] = result.get("errors")
+            state["simulation_error"] = "투자 조건 또는 계산 자료를 확인해 주세요."
+            return
+        required = {"scenario", "monthly_net_profit", "payback_months"}
         frame = result.get("payback_df") if isinstance(result, dict) else None
         if (not isinstance(result, dict) or result.get("brand") != diagnosis["brand"]
                 or result.get("year") != diagnosis["year"] or frame is None
