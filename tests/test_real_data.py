@@ -1,19 +1,17 @@
-"""비공개 실제 데이터 5종의 품질 계약 테스트.
+"""저장소 ``data/``에 포함된 실제 브랜드 CSV 5종의 품질 계약 테스트.
 
-실제 CSV는 저장소에 커밋하지 않는다. 테스트할 때 ``REAL_DATA_DIR``에
-압축을 푼 디렉터리를 지정한다.
+기본 데이터 로더가 사용하는 실제 CSV를 직접 불러와 스키마, 행 수,
+브랜드·연도 관계, 결측값과 알려진 데이터 한계를 검증한다.
 """
 
 from __future__ import annotations
 
 import math
-import os
-from pathlib import Path
 
 import pandas as pd
 import pytest
 
-from franchise_checkup.data_loader import REQUIRED_COLUMNS, load_csv_table
+from franchise_checkup.data_loader import REQUIRED_COLUMNS, load_default_tables
 
 
 EXPECTED_BRANDS = {
@@ -80,21 +78,8 @@ OFFICIAL_REGIONS = {
 
 
 @pytest.fixture(scope="session")
-def real_data_dir() -> Path:
-    raw_path = os.getenv("REAL_DATA_DIR")
-    if not raw_path:
-        pytest.skip("REAL_DATA_DIR이 없어 비공개 실제 데이터 검사를 건너뜁니다.")
-    data_dir = Path(raw_path)
-    assert data_dir.is_dir(), f"REAL_DATA_DIR 디렉터리가 없습니다: {data_dir}"
-    return data_dir
-
-
-@pytest.fixture(scope="session")
-def real_tables(real_data_dir: Path) -> dict[str, pd.DataFrame]:
-    return {
-        name: load_csv_table(str(real_data_dir / name), columns)
-        for name, columns in REQUIRED_COLUMNS.items()
-    }
+def real_tables() -> dict[str, pd.DataFrame]:
+    return load_default_tables()
 
 
 def _brand_year_pairs(table: pd.DataFrame) -> set[tuple[str, int]]:
