@@ -583,3 +583,24 @@
 .st-key-simulation_chart {margin-top:var(--fc-sim-space, 24px)!important;}
 .st-key-simulation_chart > [data-testid="stVerticalBlock"] {gap:8px!important;}
 .st-key-investment_inputs [data-testid="stAlert"] {margin:4px 0 6px;}
+
+
+/* V19: loading replaces the entire previous content; document-only insets. */
+.fc-loading-page {min-height: min(52vh, 420px);display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;gap:12px;padding:40px 16px;color:#334155;}
+.fc-loading-page h2 {font-size:24px;line-height:1.5;color:#172033;margin:0;padding:0;letter-spacing:-.035em;}
+.fc-loading-page p {font-size:15px;line-height:1.7;margin:0;color:#64748b;}
+.fc-loading-page .fc-loading-brand {font-size:16px;font-weight:700;color:#123564;}
+.fc-loading-ring {width:32px;height:32px;box-sizing:border-box;border:3px solid #e2e8f0;border-top-color:#123564;border-radius:50%;animation:fc-loading-spin .85s linear infinite;}
+@keyframes fc-loading-spin {to {transform:rotate(360deg);}}
+@media(prefers-reduced-motion:reduce) {.fc-loading-ring {animation:none;}}
+.fc-report-copy .fc-rule-note {color:#475569;font-size:14px;line-height:1.75;margin:0 0 14px;}
+.fc-contract-note {color:#64748b;font-size:14px;line-height:1.8;padding:6px 0 2px;}
+.fc-contract-note p {margin:0 0 5px;}
+.st-key-diagnosis_documents [data-testid="stExpander"] [data-testid="stExpanderDetails"] {padding:14px 18px!important;}
+.st-key-diagnosis_documents [data-testid="stExpander"] [data-testid="stVerticalBlock"] {gap:0!important;}
+.fc-document-evidence {padding:2px 0;line-height:1.75;color:#334155;overflow-wrap:anywhere;}
+.fc-document-evidence p {font-size:14px;line-height:1.75;margin:0 0 12px!important;white-space:pre-wrap;}
+.fc-document-evidence p:last-child {margin-bottom:0!important;}
+.fc-document-evidence b {display:block;color:#172033;margin-bottom:4px;}
+.fc-document-evidence span {display:block;}
+.fc-document-evidence .fc-document-muted {color:#64748b;}

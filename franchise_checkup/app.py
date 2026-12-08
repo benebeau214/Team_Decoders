@@ -321,9 +321,9 @@ def signal_html(signal: dict, year) -> str:
         "영업이익률": ("본업에서 매출 대비 얼마나 이익을 남기는지를 나타냅니다.", "이자비용과 법인세 등을 차감하기 전의 본업 수익성을 보여주며 개별 가맹점의 이익률과 다릅니다.", "수익성 변화가 일시적인지 지속적인지 확인하세요. 영업손실만으로 가맹점 지원 축소를 단정할 수 없습니다.")}
     meaning, explanation, tip = definitions.get(item, ("", "", ""))
     if item == "부채비율" and number is not None and number >= 0:
-        explanation = f"자기자본 100원당 부채 약 {number:,.1f}원이라는 의미입니다. " + explanation
+        explanation = f"자기자본 100원당 부채 약 {number:,.2f}원이라는 의미입니다. " + explanation
     if item == "영업이익률" and number is not None:
-        explanation = f"매출 100원당 약 {abs(number):,.1f}원의 {'영업손실' if number < 0 else '영업이익'}이 발생했다는 뜻입니다. " + explanation
+        explanation = f"매출 100원당 약 {abs(number):,.2f}원의 {'영업손실' if number < 0 else '영업이익'}이 발생했다는 뜻입니다. " + explanation
     comp = ""
     if str(bench.get("reference_year")) == str(year) and bench.get("mapping_status") in ("confirmed", "provisional"):
         for label, val in [("업종 종합값", bench.get("aggregate", bench.get("value") if bench.get("statistic") == "aggregate" else None)), ("업종 중위수", bench.get("median", bench.get("value") if bench.get("statistic") == "median" else None))]:
@@ -331,7 +331,20 @@ def signal_html(signal: dict, year) -> str:
                 comp += f'<p class="fc-fact">{label} <b>{escape(format_percent(val, 2))}</b></p>'
     if item != "자본잠식" and signal.get("level") != "해당 없음" and not benchmark_available(bench, year):
         comp += '<p class="fc-fact">판정용 비교 기준 확인 필요</p>'
-    return f'<article class="fc-report-metric"><div><h3>{escape(item)}</h3><div class="fc-value">{escape(value)}</div><p>검토 필요도 <span class="fc-level {tone}">{escape(level)}</span></p>{comp}</div><div class="fc-report-copy"><h4>{escape(meaning)}</h4><p>{escape(explanation)}</p><p><b>판정 근거:</b> {escape(signal.get("reason") or "자료 확인 필요")}</p><div class="fc-review-tip"><b>가맹점주라면 무엇을 확인해야 할까요?</b><p>{escape(tip)}</p></div></div></article>'
+    rule_notes = {
+        "부채비율": "동일 연도 업종 종합값 이하이면 낮음, 초과하면 보통으로 분류합니다. 상대 비교만으로 높음을 부여하지 않습니다.",
+        "영업이익률": "영업손실이면 높음, 비적자이면 동일 연도 업종 종합값 이상은 낮음, 미만은 보통으로 분류합니다.",
+        "자본잠식": "잠식 없음은 낮음, 부분·완전자본잠식은 높음으로 분류합니다.",
+    }
+    rule = rule_notes.get(item, "")
+    if item in ("부채비율", "영업이익률"):
+        rule += " 중위수는 참고값이며 판정에는 사용하지 않습니다."
+    if signal.get("level") == "해당 없음":
+        rule = "계산 대상이 아닌 지표는 별도로 표시하며, 자본 상태를 함께 확인합니다."
+    elif signal.get("level") in ("자료 확인 필요", "판정 불가", "확인 필요"):
+        rule += " 필요한 자료가 없으면 임의로 등급을 부여하지 않습니다."
+    rule_html = f'<p class="fc-rule-note"><b>적용 기준:</b> {escape(rule)}</p>' if rule else ""
+    return f'<article class="fc-report-metric"><div><h3>{escape(item)}</h3><div class="fc-value">{escape(value)}</div><p>검토 필요도 <span class="fc-level {tone}">{escape(level)}</span></p>{comp}</div><div class="fc-report-copy"><h4>{escape(meaning)}</h4><p>{escape(explanation)}</p><p><b>판정 근거:</b> {escape(signal.get("reason") or "자료 확인 필요")}</p>{rule_html}<div class="fc-review-tip"><b>가맹점주라면 무엇을 확인해야 할까요?</b><p>{escape(tip)}</p></div></div></article>'
 
 
 def show_signal(signal: dict, year) -> None:
@@ -484,9 +497,10 @@ def show_diagnosis(diagnosis: dict, available: dict) -> None:
         for key, title, unit in (("stores_begin","연초 가맹점","개"),("contract_terminated","계약 해지","건"),("contract_ended","계약 종료","건")):
             n = finite(disc.get(key)); values.append((title, f"{n:,.0f}{unit}" if n is not None and n >= 0 else "확인 필요"))
         stat_strip(values)
-        plain("산식: (계약 해지 + 종료) ÷ 연초 가맹점 수 × 100. 폐업률이나 창업 실패율과 동일하지 않으며 종합 검토 필요도에 반영하지 않습니다.")
-        for flag in contract_flags:
-            plain(flag.get("evidence") or "계약 해지·종료 사유를 확인해 주세요.")
+        st.markdown('<div class="fc-contract-note"><p><b>산식:</b> (계약 해지 + 종료) ÷ 연초 가맹점 수 × 100</p><p>해지·종료 비율은 폐업률이나 창업 실패율과 동일하지 않으며, 공인 비교 기준이 없어 종합 검토 필요도에 반영하지 않습니다. 계약 해지·종료 사유를 별도로 확인해 주세요.</p></div>', unsafe_allow_html=True)
+        if finite(term.get("value", diagnosis.get("termination_rate"))) is None:
+            for flag in contract_flags:
+                plain(flag.get("evidence") or "계약 해지·종료 자료를 확인해 주세요.")
     with st.container(key="diagnosis_documents"):
         diagnosis_heading("03", "가맹점주가 확인해야 할 사항", "공개 문서를 분석하여 추가 확인이 필요한 거래 및 계약 조건을 정리합니다.", target="findings")
         flags = document_flags
@@ -494,11 +508,35 @@ def show_diagnosis(diagnosis: dict, available: dict) -> None:
             st.info("반환된 문서 확인 항목이 없습니다. 문제가 없다는 의미는 아닙니다.")
         for i, flag in enumerate(flags):
             with st.container(key=f"diagnosis_finding_{i}", border=False):
-                st.markdown(f'<h3 class="fc-h3">{escape(flag.get("issue", "확인 필요"))}</h3>', unsafe_allow_html=True)
-                plain(flag.get("explanation") or flag.get("evidence") or "자료 확인 필요")
-                with st.expander("분석 근거 및 문서 원문"):
-                    plain(flag.get("evidence") or "근거 자료 확인 필요")
-                    plain(flag.get("quote") or "검증된 원문이 제공되지 않았습니다.")
+                issue = str(flag.get("issue") or "확인 필요")
+                evidence = str(flag.get("evidence") or "")
+                explanation = str(flag.get("explanation") or "")
+                quote = str(flag.get("quote") or "")
+                # Known extraction failures are service/data limitations, not findings about a company.
+                failure_statuses = ("llm_error", "parse_error", "validation_error", "partial_error")
+                failure = any(f"({status})" in issue for status in failure_statuses) or issue in (
+                    "특수관계자 거래 추출 실패", "불리한 계약 조항 추출 실패")
+                if failure and not quote:
+                    partial = "partial_error" in issue
+                    label = issue.split(" (")[0].replace("추출 확인 필요", "자동 분석 확인 필요")
+                    st.warning(f"{label}: " + ("일부 추출 항목을 검증하지 못했습니다. 확인된 항목만 참고하고 원문을 확인해 주세요." if partial else "문서 자동 분석을 완료하지 못했습니다. 관련 거래나 계약 조건이 없다는 의미는 아니므로 원문을 확인해 주세요."))
+                    continue
+                st.markdown(f'<h3 class="fc-h3">{escape(issue)}</h3>', unsafe_allow_html=True)
+                shown = explanation or evidence or "자료 확인 필요"
+                plain(shown)
+                distinct_evidence = evidence if evidence and evidence != shown else ""
+                if distinct_evidence or quote:
+                    with st.expander("분석 근거 및 문서 원문"):
+                        parts = []
+                        if distinct_evidence:
+                            parts.append(f'<p><b>분석 근거</b><span>{escape(distinct_evidence)}</span></p>')
+                        if quote:
+                            parts.append(f'<p><b>검증된 원문</b><span>{escape(quote)}</span></p>')
+                        else:
+                            parts.append('<p class="fc-document-muted">검증된 인용문은 제공되지 않았습니다.</p>')
+                        st.markdown('<div class="fc-document-evidence">' + ''.join(parts) + '</div>', unsafe_allow_html=True)
+                else:
+                    st.caption("별도로 제공된 검증 인용문은 없습니다.")
                 qs = flag.get("questions")
                 if isinstance(qs, list) and qs:
                     questions(qs)
@@ -827,42 +865,56 @@ def main() -> None:
         '<strong>프랜차이즈 건강검진</strong></div>', unsafe_allow_html=True,
     )
     is_home = ss["current_view"] == "explore" or not ss["selected_brand"]
-    tables = load_data(backend)
-    if tables is None:
-        scroll_top_if_requested()
-        return
-    available = backend.available()
-    if ss["current_view"] == "explore" or not ss["selected_brand"]:
-        show_explore(backend, tables, available)
-    else:
-        if available["simulation"] and ss["simulation_prepared_brand"] != ss["selected_brand"]:
-            with st.spinner("투자 계산 자료를 준비하는 중입니다."):
+    page = st.empty()
+    # On a pending brand analysis replace the previous page as one element,
+    # rather than leaving the old home cards behind a spinner.
+    if ss["tables"] is not None and not is_home:
+        available = backend.available()
+        prepare = available["simulation"] and ss["simulation_prepared_brand"] != ss["selected_brand"]
+        diagnose = available["diagnosis"] and ss["diagnosis_brand"] != ss["selected_brand"]
+        if prepare or diagnose:
+            page.markdown(
+                '<section class="fc-loading-page" role="status" aria-live="polite">'
+                '<span class="fc-loading-ring" aria-hidden="true"></span>'
+                f'<p class="fc-loading-brand">{escape(ss["selected_brand"])}</p>'
+                '<h2>브랜드 자료를 분석하고 있습니다.</h2>'
+                '<p>재무 상태와 계약 현황, 문서 확인 사항을 정리하고 있어요.</p></section>',
+                unsafe_allow_html=True,
+            )
+            # Backend is newly constructed on every rerun; restore loaded references.
+            backend.tables = ss["tables"]
+            backend.benchmarks = ss.get("benchmark_tables")
+            if prepare:
                 state_ops.ensure_simulation_data(ss, backend.prepare_simulation)
-        if available["diagnosis"] and ss["diagnosis_brand"] != ss["selected_brand"]:
-            with st.spinner("브랜드 공통 진단을 실행하는 중입니다."):
+            if diagnose:
                 state_ops.ensure_diagnosis(ss, backend.diagnosis)
-        diagnosis = ss["brand_diagnosis"]
-        show_result_navigation(diagnosis, available)
-        if backend.preview:
-            st.caption("UI PREVIEW · 가상 브랜드·수치·문서·보고서를 표시합니다.")
-        else:
-            from llm_client import USE_MOCK
-            if USE_MOCK:
-                st.caption("[MOCK] 문서 분석 및 AI 해설은 데모 모드입니다.")
-        if ss["current_view"] == "simulation" and available["simulation"]:
-            investment_page(backend, tables, diagnosis, available)
-        elif diagnosis is None:
-            st.error(ss["diagnosis_error"] or "현재 브랜드 진단을 이용할 수 없습니다.")
-            if available["diagnosis"] and st.button("브랜드 진단 다시 시도", key="ui_retry_diagnosis"):
-                with st.spinner("브랜드 진단을 다시 실행하는 중입니다."):
-                    state_ops.ensure_diagnosis(ss, backend.diagnosis, retry=True)
-                st.rerun()
-        elif ss["current_view"] == "diagnosis":
-            with st.container(key="diagnosis_page"):
-                show_diagnosis(diagnosis, available)
-    if not is_home:
-        st.divider()
-        st.caption(DISCLAIMER)
+    with page.container():
+        tables = load_data(backend)
+        if tables is not None:
+            available = backend.available()
+            if is_home:
+                show_explore(backend, tables, available)
+            else:
+                diagnosis = ss["brand_diagnosis"]
+                show_result_navigation(diagnosis, available)
+                if backend.preview:
+                    st.caption("UI PREVIEW · 가상 브랜드·수치·문서·보고서를 표시합니다.")
+                else:
+                    from llm_client import USE_MOCK
+                    if USE_MOCK:
+                        st.caption("[MOCK] 문서 분석 및 AI 해설은 데모 모드입니다.")
+                if ss["current_view"] == "simulation" and available["simulation"]:
+                    investment_page(backend, tables, diagnosis, available)
+                elif diagnosis is None:
+                    st.error(ss["diagnosis_error"] or "현재 브랜드 진단을 이용할 수 없습니다.")
+                    if available["diagnosis"] and st.button("브랜드 진단 다시 시도", key="ui_retry_diagnosis"):
+                        ss["diagnosis_brand"] = None
+                        st.rerun()
+                elif ss["current_view"] == "diagnosis":
+                    with st.container(key="diagnosis_page"):
+                        show_diagnosis(diagnosis, available)
+                st.divider()
+                st.caption(DISCLAIMER)
     scroll_top_if_requested()
 
 
