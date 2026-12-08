@@ -763,3 +763,133 @@
   .fc-personal-heading .fc-personal-number { font-size: 16px !important; }
   .st-key-diagnosis_documents .fc-question-box { padding: 16px !important; }
 }
+
+/* Loading feedback */
+
+.fc-loading-page {
+  position: fixed;
+  z-index: 1000;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+
+  width: min(460px, calc(100vw - 40px));
+  min-height: 0;
+  padding: 32px 24px;
+  box-sizing: border-box;
+
+  background: #ffffff;
+  border: 1px solid #dce4ed;
+  border-radius: 12px;
+  box-shadow: 0 12px 48px rgba(23, 32, 51, .14);
+
+  text-align: center;
+}
+
+.fc-loading-ring {
+  width: 36px;
+  height: 36px;
+  margin-bottom: 8px;
+}
+
+
+/* Document findings — grouped layout */
+
+.fc-document-group-title {
+  font-size: 21px !important;
+  line-height: 1.5;
+  color: #172033;
+  margin: 26px 0 12px !important;
+  padding: 0 !important;
+}
+
+.fc-finding-heading {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+}
+
+.fc-finding-number {
+  flex: none;
+  color: #405b83;
+  font-size: 21px;
+  font-weight: 700;
+  line-height: 1.6;
+  font-variant-numeric: tabular-nums;
+}
+
+.fc-finding-category {
+  display: block;
+  font-size: 12px;
+  font-weight: 600;
+  color: #64748b;
+  margin-bottom: 4px;
+}
+
+.fc-finding-heading h3 {
+  color: #172033;
+  font-size: 18px !important;
+  line-height: 1.6;
+  margin: 0 !important;
+  padding: 0 !important;
+  overflow-wrap: anywhere;
+}
+
+.st-key-diagnosis_documents [class*="st-key-diagnosis_finding_"] {
+  border: 1px solid #dce4ed !important;
+  border-radius: 8px !important;
+  background: #ffffff;
+  margin-bottom: 14px !important;
+}
+
+.st-key-diagnosis_documents [class*="st-key-diagnosis_finding_"] .fc-question-box {
+  background: #f5f7fa;
+  padding: 14px 18px !important;
+}
+
+.fc-document-notice {
+  padding: 18px 20px;
+  background: #f8fafc;
+  border-left: 3px solid #94a3b8;
+  border-radius: 5px;
+  color: #475569;
+  font-size: 14px;
+  line-height: 1.8;
+}
+
+.fc-document-notice ul {
+  padding-left: 20px !important;
+  margin: 0 !important;
+}
+
+.fc-document-notice li {
+  margin-bottom: 6px;
+}
+
+.fc-document-notice p {
+  margin: 12px 0 0 !important;
+  font-size: 13px;
+  color: #64748b;
+}
+
+/* Default investment assumptions */
+
+.fc-default-investment-notice {
+  background: #f3f6fa;
+  border-left: 3px solid #587497;
+  border-radius: 5px;
+  padding: 14px 18px;
+  margin: 12px 0;
+}
+
+.fc-default-investment-notice strong {
+  color: #243b5f;
+  font-size: 15px;
+}
+
+.fc-default-investment-notice p {
+  color: #475569;
+  font-size: 14px;
+  line-height: 1.7;
+  margin: 6px 0 0 !important;
+}

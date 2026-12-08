@@ -445,12 +445,279 @@ def default_source_table(year, diagnosis=None):
     ], columns=["분석 항목", "자료 유형", "기준연도"])
 
 
+def classify_document_flags(flags):
+    """문서 확인 항목을 UI 표시 목적에 따라 분류한다."""
+    transactions = []
+    findings = []
+    notices = []
+
+    status_labels = (
+        "특수관계자 거래 추출 결과 없음",
+        "특수관계자 거래 추출 부분 실패",
+        "특수관계자 거래 추출 확인 필요",
+        "특수관계자 거래 추출 실패",
+        "감사보고서 주석 원문 없음",
+        "감사보고서 주석 자료 누락",
+        "불리한 조항 추출 결과 없음",
+        "불리한 조항 추출 확인 필요",
+        "불리한 계약 조항 추출 실패",
+        "정보공개서 계약 조항 원문 없음",
+        "정보공개서 계약 조항 자료 누락",
+        "원문 근거가 확인되지 않아 제외된 추출 결과",
+        "문서 교차 점검 실패",
+    )
+
+    for flag in flags:
+        if not isinstance(flag, dict):
+            continue
+
+        issue = str(flag.get("issue") or "")
+
+        # 내부 검증 오류는 사용자 화면에 표시하지 않는다.
+        # 전체 실패 건수는 부분 실패 안내에서 확인할 수 있다.
+        if issue == "특수관계자 거래 항목 추출 오류":
+            continue
+
+        if issue.startswith("특수관계자 거래 확인:"):
+            transactions.append(flag)
+
+        elif issue.startswith(status_labels):
+            notices.append(flag)
+
+        else:
+            findings.append(flag)
+
+    return transactions, findings, notices
+
+
+def show_related_party_transactions(flags):
+    if not flags:
+        return
+
+    st.markdown(
+        '<h3 class="fc-document-group-title">'
+        '특수관계자 거래 현황</h3>',
+        unsafe_allow_html=True,
+    )
+
+    plain(
+        "본사와 관계회사 간에 확인된 거래입니다. "
+        "거래 자체가 재무상 위험이나 불공정 거래를 "
+        "의미하지는 않습니다. 가맹점의 상품 공급 조건이나 "
+        "비용 부담과 관련되는지 확인할 수 있습니다."
+    )
+
+    rows = []
+
+    for flag in flags:
+        issue = str(flag.get("issue") or "")
+        party = issue.partition(":")[2].strip()
+        evidence = str(flag.get("evidence") or "")
+
+        details, _, _ = evidence.partition("; 원문:")
+        parts = details.split(" · ", 2)
+
+        if len(parts) == 3:
+            relationship, transaction_type, amount = parts
+        else:
+            relationship = transaction_type = amount = ""
+
+        rows.append({
+            "거래 상대방": party or "확인 필요",
+            "관계": relationship.strip() or "확인 필요",
+            "거래 유형": transaction_type.strip() or "확인 필요",
+            "금액(원문 표기)": amount.strip() or "확인 필요",
+        })
+
+    render_report_table(pd.DataFrame(rows))
+
+    st.caption(
+        "추출된 금액은 문서 원문의 표기를 사용합니다. "
+        "정확한 금액 단위와 거래 기간은 원문에서 확인해 주세요."
+    )
+
+    with st.expander("거래 분석 근거 및 문서 원문"):
+        for flag in flags:
+            st.markdown(
+                f"**{escape(flag.get('issue') or '')}**"
+            )
+            plain(
+                flag.get("quote")
+                or flag.get("evidence")
+                or "자료 확인 필요"
+            )
+
+    questions([
+        "관계회사와의 거래 중 가맹점의 상품 공급가격이나 "
+        "로열티에 영향을 미치는 거래가 있나요?",
+        "가맹점에 적용되는 필수품목의 구매 및 가격 "
+        "산정 기준은 무엇인가요?",
+    ])
+
+
+def show_document_finding(flag, index):
+    issue = str(flag.get("issue") or "확인 필요")
+    evidence = str(flag.get("evidence") or "")
+    explanation = str(flag.get("explanation") or "")
+    quote = str(flag.get("quote") or "")
+
+    qs = flag.get("questions")
+    if not isinstance(qs, list):
+        qs = []
+
+    if issue.startswith("점주 확인 조항:"):
+        category = "계약 조건"
+        title = issue.removeprefix("점주 확인 조항:").strip()
+        description = explanation or (
+            "해당 계약 조건이 실제 가맹점 운영에 "
+            "어떻게 적용되는지 확인이 필요합니다."
+        )
+
+        if not qs:
+            qs = [
+                "이 계약 조항은 어떤 경우에 적용되나요?",
+                "가맹점주가 추가로 부담해야 하는 비용이나 "
+                "의무가 있나요?",
+            ]
+
+    elif "감사보고서" in issue and "정보공개서" in issue:
+        category = "문서 비교"
+        title = "공개 문서 간 거래 정보 비교"
+
+        description = (
+            "감사보고서와 정보공개서에서 거래 정보가 "
+            "동일하게 확인되지 않았습니다. "
+            "공시 목적, 거래 범위, 비공개 여부 등에 따라 "
+            "차이가 발생할 수 있습니다."
+        )
+
+        if not qs:
+            qs = [
+                "두 문서의 거래 정보는 동일한 기간과 "
+                "범위의 거래를 설명하고 있나요?",
+            ]
+
+    else:
+        category = "문서 확인"
+        title = issue
+        description = explanation or evidence or "자료 확인 필요"
+
+    with st.container(
+        key=f"diagnosis_finding_{index}",
+        border=True,
+    ):
+        st.markdown(
+            '<div class="fc-finding-heading">'
+            f'<span class="fc-finding-number">{index:02d}</span>'
+            '<div>'
+            f'<span class="fc-finding-category">'
+            f'{escape(category)}</span>'
+            f'<h3>{escape(title)}</h3>'
+            '</div></div>',
+            unsafe_allow_html=True,
+        )
+
+        plain(description)
+
+        if qs:
+            questions(qs)
+
+        if evidence or quote:
+            with st.expander("분석 근거 및 문서 원문"):
+                if category == "문서 비교":
+                    # 원래 판정 문구를 보존하되 실제 불일치로
+                    # 확정된 것은 아니라는 점을 안내한다.
+                    st.caption(
+                        "자동 비교 결과이며 실제 거래의 불일치나 "
+                        "법적 문제를 확정하는 것은 아닙니다."
+                    )
+                    plain(issue)
+
+                if evidence and evidence != description:
+                    plain(evidence)
+
+                if quote:
+                    st.markdown("**원문 인용**")
+                    plain(quote)
+
+
+def show_document_notices(notices):
+    messages = []
+
+    for flag in notices:
+        issue = str(flag.get("issue") or "")
+        evidence = str(flag.get("evidence") or "")
+
+        if issue.startswith("특수관계자 거래 추출 부분 실패"):
+            messages.append(
+                "특수관계자 거래 중 일부 추출 결과의 "
+                "원문 근거를 확인하지 못했습니다. "
+                + evidence
+            )
+
+        elif "추출 결과 없음" in issue:
+            messages.append(
+                f"{issue}. 확인된 항목이 없다는 것이 "
+                "문서 전체에 문제가 없음을 의미하지는 않습니다."
+            )
+
+        elif "자료 누락" in issue or "원문 없음" in issue:
+            messages.append(
+                f"{issue}. 관련 문서 분석을 수행하지 못했습니다."
+            )
+
+        elif issue.startswith(
+            "원문 근거가 확인되지 않아 제외된 추출 결과"
+        ):
+            messages.append(
+                "원문 근거를 확인하지 못한 일부 계약 조항 "
+                "추출 결과를 분석 대상에서 제외했습니다."
+            )
+
+        else:
+            label = issue.split(" (")[0]
+            messages.append(
+                f"{label}: 자동 분석 또는 검증을 완료하지 "
+                "못했습니다. 관련 원문을 확인해 주세요."
+            )
+
+    messages = list(dict.fromkeys(messages))
+
+    if not messages:
+        return
+
+    st.markdown(
+        '<h3 class="fc-document-group-title">'
+        '문서 분석의 한계</h3>',
+        unsafe_allow_html=True,
+    )
+
+    st.markdown(
+        '<div class="fc-document-notice">'
+        '<ul>'
+        + "".join(
+            f"<li>{escape(message)}</li>"
+            for message in messages
+        )
+        + '</ul>'
+        '<p>이는 서비스의 분석 범위에 관한 안내이며, '
+        '기업의 재무상 위험을 의미하지 않습니다.</p>'
+        '</div>',
+        unsafe_allow_html=True,
+    )
+
+
 def show_diagnosis(diagnosis: dict, available: dict) -> None:
     year = diagnosis["year"]
     signals = {x.get("item"): x for x in diagnosis.get("signals", []) if isinstance(x, dict)}
     level = diagnosis.get("overall_level") or diagnosis.get("overall_review_priority") or "자료 확인 필요"
     tone, label = LEVELS.get(str(level), ("unknown", "자료 확인 필요"))
-    reasons = [f'{x.get("item")} · {x.get("reason") or "근거 확인 필요"}' for x in signals.values() if x.get("item") in ("부채비율", "영업이익률", "자본잠식") and x.get("level") in ("보통", "높음")]
+    reasons = [x.get("reason") 
+               or f'{x.get("item")}: 판정 근거 확인 필요'
+               for x in signals.values()
+               if x.get("item") in ("부채비율", "영업이익률", "자본잠식")
+               and x.get("level") in ("보통", "높음")
+               ]
     with st.container(key="diagnosis_summary_group"):
         st.markdown(f'<div id="diagnosis-summary" class="fc-report-summary fc-summary-grid"><div><h3>종합 검토 필요도</h3><span class="fc-level {tone}">{escape(label)}</span></div><div><h3>핵심 확인 사항</h3>' + ''.join(f'<p>{escape(r)}</p>' for r in (reasons or [diagnosis.get("overall_reason") or "종합 판정의 세부 근거를 확인해 주세요."])) + '</div></div>', unsafe_allow_html=True)
         priority = diagnosis.get("review_priority") or {}
@@ -506,47 +773,42 @@ def show_diagnosis(diagnosis: dict, available: dict) -> None:
             for flag in contract_flags:
                 plain(flag.get("evidence") or "계약 해지·종료 자료를 확인해 주세요.")
     with st.container(key="diagnosis_documents"):
-        diagnosis_heading("03", "가맹점주가 확인해야 할 사항", "공개 문서를 분석하여 추가 확인이 필요한 거래 및 계약 조건을 정리합니다.", target="findings")
-        flags = document_flags
-        if not flags:
-            st.info("반환된 문서 확인 항목이 없습니다. 문제가 없다는 의미는 아닙니다.")
-        for i, flag in enumerate(flags):
-            with st.container(key=f"diagnosis_finding_{i}", border=False):
-                issue = str(flag.get("issue") or "확인 필요")
-                evidence = str(flag.get("evidence") or "")
-                explanation = str(flag.get("explanation") or "")
-                quote = str(flag.get("quote") or "")
-                # Known extraction failures are service/data limitations, not findings about a company.
-                failure_statuses = ("llm_error", "parse_error", "validation_error", "partial_error")
-                failure = any(f"({status})" in issue for status in failure_statuses) or issue in (
-                    "특수관계자 거래 추출 실패", "불리한 계약 조항 추출 실패")
-                if failure and not quote:
-                    partial = "partial_error" in issue
-                    label = issue.split(" (")[0].replace("추출 확인 필요", "자동 분석 확인 필요")
-                    st.warning(f"{label}: " + ("일부 추출 항목을 검증하지 못했습니다. 확인된 항목만 참고하고 원문을 확인해 주세요." if partial else "문서 자동 분석을 완료하지 못했습니다. 관련 거래나 계약 조건이 없다는 의미는 아니므로 원문을 확인해 주세요."))
-                    continue
-                st.markdown(f'<h3 class="fc-h3">{escape(issue)}</h3>', unsafe_allow_html=True)
-                shown = explanation or evidence or "자료 확인 필요"
-                plain(shown)
-                distinct_evidence = evidence if evidence and evidence != shown else ""
-                if distinct_evidence or quote:
-                    with st.expander("분석 근거 및 문서 원문"):
-                        parts = []
-                        if distinct_evidence:
-                            parts.append(f'<p><b>분석 근거</b><span>{escape(distinct_evidence)}</span></p>')
-                        if quote:
-                            parts.append(f'<p><b>검증된 원문</b><span>{escape(quote)}</span></p>')
-                        else:
-                            parts.append('<p class="fc-document-muted">검증된 인용문은 제공되지 않았습니다.</p>')
-                        st.markdown('<div class="fc-document-evidence">' + ''.join(parts) + '</div>', unsafe_allow_html=True)
-                else:
-                    st.caption("별도로 제공된 검증 인용문은 없습니다.")
-                qs = flag.get("questions")
-                if isinstance(qs, list) and qs:
-                    questions(qs)
-                else:
-                    questions(["이 확인 사항의 구체적인 내용과 관련 자료를 제공받을 수 있나요?", "가맹점 운영에 어떤 조건이 적용되는지 확인할 수 있나요?"])
-        questions(["최신 재무자료와 정보공개서를 확인했나요?", "계약 해지·종료 사유와 갱신 조건을 확인했나요?"], "공통 확인 질문")
+        diagnosis_heading(
+            "03",
+            "가맹점주가 확인해야 할 사항",
+            "공개 문서를 바탕으로 거래 현황과 추가 확인이 "
+            "필요한 계약 조건을 살펴봅니다.",
+            target="findings",
+        )
+
+        transactions, findings, notices = classify_document_flags(
+            document_flags
+        )
+
+        if transactions:
+            show_related_party_transactions(transactions)
+
+        st.markdown(
+            '<h3 class="fc-document-group-title">'
+            '주요 확인 사항</h3>',
+            unsafe_allow_html=True,
+        )
+
+        if findings:
+            for i, flag in enumerate(findings, 1):
+                show_document_finding(flag, i)
+        else:
+            st.info(
+                "별도로 확인된 검토 항목이 없습니다. "
+                "계약이나 거래에 문제가 없음을 의미하지는 않습니다."
+            )
+
+        show_document_notices(notices)
+
+        questions([
+            "최신 재무자료와 정보공개서를 확인했나요?",
+            "계약 해지·종료 사유와 갱신 조건을 확인했나요?",
+        ], "공통 확인 질문")
     with st.container(key="diagnosis_sources"):
         diagnosis_heading("04", "자료 출처와 분석 범위", "보고서에 사용된 자료와 기준을 한곳에서 확인합니다.", target="sources")
         with st.container(key="diagnosis_source_body"):
@@ -628,6 +890,16 @@ def investment_inputs(backend: Backend, tables: dict, brand: str):
             with col:
                 values[field] = st.number_input(label, step=0.1 if field == "loan_rate" else 100.0, key=key(field))
                 error_slots[field] = st.empty()
+        if all(value == 0 for value in values.values()):
+            st.markdown(
+                '<div class="fc-default-investment-notice">'
+                '<strong>기본 투자 조건에 따른 참고 계산</strong>'
+                '<p>현재 임차 보증금, 권리금 및 대출 비용을 '
+                '모두 0원으로 가정하여 계산하고 있습니다. '
+                '실제 창업 계획에 맞게 투자 조건을 수정해 주세요.</p>'
+                '</div>',
+                unsafe_allow_html=True,
+            )
         st.caption("투자 조건을 변경하면 회수 기간이 자동으로 갱신됩니다. AI 보고서는 별도로 생성할 수 있습니다.")
     return {"brand": brand, "region": region, **values, "user_type": "예비"}, error_slots
 
@@ -813,7 +1085,10 @@ def investment_page(backend, tables, diagnosis, available):
         if ss["simulation_brand_data"] is None:
             st.error(ss["simulation_prepare_error"] or "자료가 부족해 계산할 수 없어요.")
             if st.button("투자 자료 다시 불러오기", key="ui_retry_prepare"):
-                state_ops.ensure_simulation_data(ss, backend.prepare_simulation, retry=True)
+                with st.spinner("투자 분석 자료를 불러오는 중입니다."):
+                    state_ops.ensure_simulation_data(
+                        ss, backend.prepare_simulation, retry=True
+                    )
                 st.rerun()
             return
         state_ops.ensure_simulation(ss, raw, backend.simulation)
@@ -889,9 +1164,16 @@ def main() -> None:
             backend.tables = ss["tables"]
             backend.benchmarks = ss.get("benchmark_tables")
             if prepare:
-                state_ops.ensure_simulation_data(ss, backend.prepare_simulation)
+                with st.spinner("창업비용과 지역별 매출 자료를 불러오는 중입니다."):
+                    state_ops.ensure_simulation_data(
+                        ss, backend.prepare_simulation
+                    )
+
             if diagnose:
-                state_ops.ensure_diagnosis(ss, backend.diagnosis)
+                with st.spinner("본사 재무자료와 공개 문서를 분석하는 중입니다."):
+                    state_ops.ensure_diagnosis(
+                        ss, backend.diagnosis
+                    )
     with page.container():
         tables = load_data(backend)
         if tables is not None:
