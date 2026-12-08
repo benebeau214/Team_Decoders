@@ -277,16 +277,22 @@ def _report_numbers(text: str) -> set[Decimal]:
     return {Decimal(number.replace(",", "")) for number in _REPORT_NUMBER.findall(text)}
 
 
+def _format_report_value(value: float) -> str:
+    """보고서에 표시하는 숫자에 천 단위 구분과 최대 두 자리 소수를 적용한다."""
+    return f"{value:,.2f}".rstrip("0").rstrip(".")
+
+
 def _rule_based_personal_report(data: dict, headline: str) -> dict:
     conditions = data["user_input"]
+    display = data["display_values"]
     flags = data["review_flags"]
     review_items = []
     if conditions["loan_amount"] > 0:
         loan_evidence = (
-            f"입력 대출금 {conditions['loan_amount']}만원, 연 금리 {conditions['loan_rate']}%"
+            f"입력 대출금 {display['loan_amount']}만 원, 연 금리 {display['loan_rate']}%"
         )
         if data["monthly_interest"] is not None:
-            loan_evidence += f", 계산된 월 이자 {data['monthly_interest']}만원"
+            loan_evidence += f", 계산된 월 이자 약 {display['monthly_interest']}만 원"
         review_items.append({
             "category": "재무",
             "factor": "대출 상환 부담",
@@ -296,10 +302,10 @@ def _rule_based_personal_report(data: dict, headline: str) -> dict:
         })
     if conditions["deposit"] > 0 or conditions["key_money"] > 0:
         investment_evidence = (
-            f"입력 보증금 {conditions['deposit']}만원, 권리금 {conditions['key_money']}만원"
+            f"입력 보증금 {display['deposit']}만 원, 권리금 {display['key_money']}만 원"
         )
         if data["total_investment"] is not None:
-            investment_evidence += f", 계산된 총투자금 {data['total_investment']}만원"
+            investment_evidence += f", 계산된 총투자금 {display['total_investment']}만 원"
         review_items.append({
             "category": "재무",
             "factor": "초기 투자 부담",
@@ -427,6 +433,15 @@ def write_personalized_report(
         "monthly_interest": simulation.get("monthly_interest"),
         "uncertain_months": UNCERTAIN_MONTHS,
     })
+    data["display_values"] = {
+        key: _format_report_value(value)
+        for key, value in {
+            **{key: conditions[key] for key in ("deposit", "key_money", "loan_amount", "loan_rate")},
+            "total_investment": data["total_investment"],
+            "monthly_interest": data["monthly_interest"],
+        }.items()
+        if value is not None
+    }
     if missing_simulation:
         return {
             "status": "fallback",
@@ -443,6 +458,7 @@ def write_personalized_report(
         f"category 허용값: {', '.join(REPORT_CATEGORIES)}.\n"
         "지역, 보증금, 권리금, 대출금과 연 금리, 기존 시나리오별 회수 기간을 근거로 사용하세요. "
         "total_investment(만원), monthly_interest(만원), avg_sales_info가 있으면 그대로 근거로 사용하세요. "
+        "금액과 금리를 쓸 때는 display_values의 표기를 사용하고 금액은 만 원, 금리는 연 %로 표시하세요. "
         "회수 상태는 시나리오별 status를 사용하세요. recoverable은 회수 가능, "
         "unrecoverable은 회수 불가, long_term은 uncertain_months 기준 초과입니다.\n"
         "기존 값과 판정을 그대로 사용하세요. 새로운 수치를 계산하거나 위험 등급을 생성하지 마세요. "
