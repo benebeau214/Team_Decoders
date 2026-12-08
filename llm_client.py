@@ -3,6 +3,7 @@
 import json
 import os
 import time
+from html import unescape
 import anthropic
 from dotenv import load_dotenv
 
@@ -30,6 +31,10 @@ class LLMCallError(Exception):
     """LLM 호출 실패. 실제 API 연결 시 SDK 호출 예외를 이 예외로 변환한다."""
 
 
+class MockReportResponse(str):
+    """데모 보고서 응답의 출처를 Python에서 표시한다."""
+
+
 def _mock_llm_call(prompt: str) -> str:
     """[MOCK] 요청 종류별 데모용 고정 JSON을 반환한다.
 
@@ -46,6 +51,16 @@ def _mock_llm_call(prompt: str) -> str:
     Raises:
         LLMCallError: 호출 실패, 또는 지원하지 않는 요청.
     """
+
+    if prompt.lstrip().startswith("<personalized_report>"):
+        from franchise_checkup.llm_tasks import _rule_based_personal_report
+
+        _, _, payload = prompt.partition("<analysis_data>")
+        data = json.loads(unescape(payload.removesuffix("</analysis_data>")))
+        report = _rule_based_personal_report(
+            data, f"{MOCK_MARKER} 입력 조건을 바탕으로 확인할 사항입니다."
+        )
+        return MockReportResponse(json.dumps(report, ensure_ascii=False))
 
     # 1. 보고서 작성 요청
     if prompt.lstrip().startswith("<report_text>"):
@@ -116,7 +131,20 @@ def _real_llm_call(prompt: str) -> str:
 
     model = os.getenv("ANTHROPIC_MODEL", "claude-haiku-5-5").strip()
     max_tokens = int(os.getenv("ANTHROPIC_MAX_TOKENS", "2048"))
+    is_personal_report = prompt.lstrip().startswith("<personalized_report>")
+    if is_personal_report:
+        max_tokens = int(os.getenv("ANTHROPIC_REPORT_MAX_TOKENS", str(max(max_tokens, 4096))))
     client = anthropic.Anthropic(api_key=api_key, timeout=30.0)
+    # Haiku 5.5 defaults to adaptive thinking. These tasks need text within the JSON output budget.
+    model_options = {}
+    if model == "claude-haiku-5-5":
+        model_options["thinking"] = {"type": "disabled"}
+        if is_personal_report:
+            from franchise_checkup.llm_tasks import PERSONAL_REPORT_SCHEMA
+
+            model_options["output_config"] = {
+                "format": {"type": "json_schema", "schema": PERSONAL_REPORT_SCHEMA}
+            }
 
     max_retries = 2
     for attempt in range(max_retries + 1):
@@ -126,7 +154,10 @@ def _real_llm_call(prompt: str) -> str:
                 max_tokens=max_tokens,
                 system=SYSTEM_PROMPT,
                 messages=[{"role": "user", "content": prompt}],
+                **model_options,
             )
+            if getattr(message, "stop_reason", None) == "max_tokens":
+                raise LLMCallError("Claude 응답이 출력 토큰 한도에 도달했습니다.")
             text_blocks = [
                 block.text
                 for block in message.content

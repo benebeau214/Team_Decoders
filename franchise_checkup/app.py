@@ -19,13 +19,17 @@ from franchise_checkup.data_loader import (
     DataLoadError,
     load_tables_from_uploads,
 )
+from franchise_checkup.llm_tasks import write_personalized_report
 from franchise_checkup.pipeline import (
     PipelineError,
     common_brands,
     list_regions,
+    prepare_simulation_data,
     run_checkup,
+    run_investment_simulation,
 )
 from franchise_checkup.payback import UNCERTAIN_MONTHS
+from llm_client import llm_call
 
 logger = logging.getLogger(__name__)
 
@@ -127,6 +131,7 @@ def main() -> None:
         "upload_signature": None,
         "upload_error": None,
         "checkup_result": None,
+        "simulation_result": None,
         "last_input": None,
     }.items():
         if key not in st.session_state:
@@ -156,7 +161,9 @@ def main() -> None:
             "upload_signature",
             "upload_error",
             "checkup_result",
+            "simulation_result",
             "last_input",
+            "personal_report_result",
             "selected_brand",
             "selected_region",
             "preview_table_name",
@@ -327,16 +334,29 @@ def main() -> None:
     should_run = (
         submitted
         or st.session_state.get("checkup_result") is None
+        or st.session_state.get("simulation_result") is None
         or current_input != last_input
     )
 
     if should_run:
+        st.session_state.pop("personal_report_result", None)
         with st.spinner(
             "백엔드 파이프라인에서 재무·계약 분석 및 시뮬레이션을 실행 중입니다..."
         ):
             try:
-                result = run_checkup(current_input, tables)
-                st.session_state.checkup_result = result
+                if (
+                    submitted
+                    or st.session_state.get("checkup_result") is None
+                    or last_input is None
+                    or last_input["brand"] != brand
+                ):
+                    st.session_state.checkup_result = run_checkup(
+                        current_input, tables, include_report=False, include_simulation=False
+                    )
+                brand_data = prepare_simulation_data(tables, brand)
+                st.session_state.simulation_result = run_investment_simulation(
+                    brand_data, current_input
+                )
                 st.session_state.last_input = current_input.copy()
 
             except PipelineError as error:
@@ -366,7 +386,8 @@ def main() -> None:
     # 6. 분석 결과 표시
     year = result["year"]
     signals = result["signals"]
-    payback_df = result["payback_df"]
+    simulation = st.session_state["simulation_result"]
+    payback_df = simulation["payback_df"]
 
     st.subheader(f"분석 결과: {brand} ({year}년 기준)")
 
@@ -425,7 +446,7 @@ def main() -> None:
             "투자 회수 시뮬레이션 및 차트",
             "재무 신호 및 문서 검토",
             "업로드 데이터 미리보기",
-            "종합 진단 보고서",
+            "AI 맞춤 보고서",
         ]
     )
 
@@ -454,16 +475,13 @@ def main() -> None:
             else:
                 st.warning("차트에 필요한 데이터 컬럼이 없습니다.")
 
-            # 체크박스뿐인 uncertain 열 대신 판정 문구 열을 보여준다.
-            payback_display = payback_df.drop(columns="uncertain", errors="ignore")
-            if "payback_months" in payback_display.columns:
-                payback_display = payback_display.assign(
-                    **{
-                        "회수 판단": payback_display["payback_months"].map(
-                            describe_payback
-                        )
-                    }
-                )
+            payback_display = payback_df.drop(columns=["uncertain", "status"]).assign(
+                **{"회수 판단": payback_df["status"].map({
+                    "recoverable": "회수 가능",
+                    "long_term": f"{UNCERTAIN_MONTHS}개월 초과",
+                    "unrecoverable": "회수 불가",
+                })}
+            )
 
             st.dataframe(
                 payback_display,
@@ -476,7 +494,8 @@ def main() -> None:
                 hide_index=True,
             )
         else:
-            st.warning("회수 기간을 산출할 수 없습니다.")
+            for error in simulation["errors"]:
+                st.warning(error["message"])
 
     with tab2:
         st.markdown("### 본사 재무 및 계약 위험 신호 판정")
@@ -529,26 +548,38 @@ def main() -> None:
         )
 
     with tab4:
-        st.markdown("### 종합 진단 보고서")
-        report = result.get("report")
-
-        if isinstance(report, dict):
-            summary = report.get("summary")
-            if summary:
-                st.markdown(summary)
+        st.markdown("### AI 맞춤 보고서")
+        personal_result = st.session_state.get("personal_report_result")
+        status = personal_result["status"] if personal_result else None
+        label = "맞춤 보고서 다시 시도" if status == "fallback" else "맞춤 보고서 생성"
+        if st.button(label, key="generate_personal_report", disabled=status in {"success", "mock"}):
+            try:
+                with st.spinner("맞춤 보고서를 생성하고 있습니다..."):
+                    personal_result = write_personalized_report(result, simulation, current_input, llm_call)
+                    st.session_state.personal_report_result = personal_result
+            except ValueError:
+                st.error("브랜드 진단과 투자 조건을 확인한 뒤 다시 시도해 주세요.")
+        if personal_result is not None:
+            report = personal_result["report"]
+            summary = report["summary"]
+            if personal_result["status"] == "fallback":
+                st.warning(summary["headline"])
             else:
-                st.info("표시할 종합 진단 요약이 없습니다.")
-
-            checklist = report.get("checklist", [])
-            if checklist:
-                st.markdown("#### 확인 및 권장 사항")
-                for item in checklist:
-                    st.markdown(f"- {item}")
-        else:
-            st.warning(
-                "종합 보고서를 생성하지 못했습니다. "
-                "다른 분석 결과는 확인할 수 있습니다."
-            )
+                st.text(summary["headline"])
+            if summary["common_risks"]:
+                st.markdown("#### 본사 공통 위험")
+                for risk in summary["common_risks"]:
+                    st.text(risk)
+            if report["review_items"]:
+                st.markdown("#### 내 조건에서 확인할 사항")
+                for item in report["review_items"]:
+                    with st.expander(f"{item['category']} · {item['factor']}"):
+                        st.text(item["impact"])
+                        st.text(f"근거: {item['evidence']}")
+                        st.markdown("**본사에 확인할 질문**")
+                        for question in item["questions"]:
+                            st.text(question)
+            st.caption(report["disclaimer"])
 
     st.caption(
         "업로드 데이터와 분석 결과는 현재 세션의 st.session_state에 저장됩니다. "
