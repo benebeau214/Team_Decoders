@@ -1064,3 +1064,73 @@
   color: #64748b;
   line-height: 1.75;
 }
+
+/* Section 03: aligned headings and grouped clauses */
+.st-key-diagnosis_documents .fc-finding-heading-inline {
+  display: block;
+  margin: 0;
+}
+.st-key-diagnosis_documents .fc-finding-heading-inline h3 {
+  margin: 4px 0 0 !important;
+}
+.fc-finding-index { color: #405b83; font-variant-numeric: tabular-nums; margin-right: 6px; }
+.fc-clause-item { border-top: 1px solid #e2e8f0; padding: 14px 0 4px; }
+.fc-clause-item h4 { font-size: 14px !important; color: #405b83; margin: 0 0 6px !important; }
+.fc-clause-item p { margin: 0 0 6px !important; line-height: 1.75 !important; overflow-wrap: anywhere; }
+.st-key-diagnosis_documents .fc-limit-notice,
+.st-key-diagnosis_sources .fc-limit-notice { margin: 24px 0 12px !important; }
+.st-key-diagnosis_page .fc-limit-notice h3 { color: #805717 !important; }
+.st-key-diagnosis_page .fc-limit-notice p { color: #654a1b !important; }
+.fc-limit-notice .fc-analysis-notice-foot { margin-top: 12px !important; }
+
+
+/* Section 03: compact findings and visible source quotations */
+.st-key-diagnosis_documents .fc-finding-heading-inline .fc-finding-index {
+  background: none !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  padding: 0 !important;
+  margin-right: 8px;
+  font-size: inherit !important;
+  line-height: inherit !important;
+  font-weight: 700;
+  color: #405b83;
+}
+.st-key-diagnosis_documents .fc-clause-item {
+  padding: 14px 0 10px;
+}
+.st-key-diagnosis_documents .fc-clause-item h4 {
+  margin: 0 0 4px !important;
+  padding: 0 !important;
+  line-height: 1.45 !important;
+  font-size: 14px !important;
+}
+.st-key-diagnosis_documents .fc-clause-item > p {
+  margin: 0 !important;
+  padding: 0 !important;
+  line-height: 1.65 !important;
+}
+.st-key-diagnosis_documents .fc-clause-sources {
+  margin-top: 9px;
+  padding: 4px 0 4px 12px;
+  border-left: 2px solid #dce4ed;
+}
+.st-key-diagnosis_documents .fc-clause-source + .fc-clause-source {
+  margin-top: 8px;
+}
+.st-key-diagnosis_documents .fc-clause-source > span {
+  display: block;
+  font-size: 12px;
+  font-weight: 600;
+  color: #52647b;
+  margin-bottom: 3px;
+}
+.st-key-diagnosis_documents .fc-clause-source > p {
+  color: #64748b !important;
+  font-size: 13px !important;
+  line-height: 1.65 !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

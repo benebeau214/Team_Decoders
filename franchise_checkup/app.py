@@ -610,15 +610,106 @@ def _comparison_group_meta(issue: str, evidence: str = ""):
     }
 
 
+CLAUSE_QUESTIONS = {
+    "필수품목·구매 강제": ["반드시 지정 업체에서 구매해야 하는 품목과 가격 변경 기준은 무엇인가요?", "다른 공급업체 이용이나 지정 외 상품 판매가 허용되는 예외는 무엇인가요?", "구매·판매 제한을 위반하면 어떤 절차와 제재가 적용되나요?"],
+    "위약금·손해배상": ["위약금과 손해배상액은 어떤 기준으로 산정되나요?", "계약 중도 종료 시 부담하는 비용과 예외 조건은 무엇인가요?"],
+    "계약 해지·갱신": ["계약 해지 사유와 시정 기회는 어떻게 규정되어 있나요?", "갱신 거절 조건과 통지 절차는 무엇인가요?"],
+    "영업지역": ["보호되는 영업지역의 범위와 인근 신규 출점 기준은 무엇인가요?"],
+    "광고·판촉비 분담": ["광고·판촉비 분담 비율과 사전 동의 및 정산 기준은 무엇인가요?"],
+    "기타": ["해당 조항의 적용 범위와 가맹점주가 부담하는 의무는 무엇인가요?"],
+}
+
+
+def _clause_parts(flag):
+    issue = str(flag.get("issue") or "")
+    if not issue.startswith("점주 확인 조항:"):
+        return None
+    body = issue.removeprefix("점주 확인 조항:").strip()
+    for category in CLAUSE_QUESTIONS:
+        if body == category:
+            return category, str(flag.get("explanation") or flag.get("reason") or "")
+        for sep in (" — ", " – ", " - ", ": "):
+            if body.startswith(category + sep):
+                return category, body[len(category + sep):].strip()
+    # Preserve unfamiliar backend wording instead of silently assigning it to a category.
+    return "기타", body
+
+
+def _finding_heading(index, category, title):
+    st.markdown(
+        '<div class="fc-finding-heading fc-finding-heading-inline">'
+        f'<span class="fc-finding-category">{escape(category)}</span>'
+        f'<h3><span class="fc-finding-index">3.{index}</span> {escape(title)}</h3></div>',
+        unsafe_allow_html=True,
+    )
+
+
+def _clause_evidence(flag):
+    quote = str(flag.get("quote") or "").strip()
+    evidence = str(flag.get("evidence") or "").strip()
+    if evidence.startswith("원문 인용:"):
+        extracted = evidence.removeprefix("원문 인용:").strip()
+        if not quote:
+            quote = extracted
+        if extracted == quote:
+            evidence = ""
+    if evidence == quote:
+        evidence = ""
+    return evidence, quote
+
+
+def show_contract_clause_group(group, index):
+    category = group["category"]
+    items = group["items"]
+    qs = list(CLAUSE_QUESTIONS.get(category, CLAUSE_QUESTIONS["기타"]))
+    with st.container(key=f"document_card_{index}", border=True):
+        _finding_heading(index, "계약 조건", category)
+        st.caption(f"확인 포인트 {len(items)}건 · 아래 설명은 자동 분석 결과이며 번호는 계약서의 조항 번호가 아닙니다.")
+        for n, flag in enumerate(items, 1):
+            _, reason = _clause_parts(flag)
+            evidence, quote = _clause_evidence(flag)
+            explanation = str(flag.get("explanation") or "").strip()
+            parts = list(dict.fromkeys(v for v in (reason, explanation) if v))
+            # Keep the explanation and its evidence in one block to avoid
+            # excessive spacing between separate Streamlit elements.
+            evidence_html = "".join(
+                '<div class="fc-clause-source">'
+                f'<span>{escape(label)}</span>'
+                f'<p>{escape(value)}</p></div>'
+                for label, value in (("추가 근거", evidence), ("원문 인용", quote))
+                if value
+            )
+            st.markdown(
+                '<div class="fc-clause-item">'
+                f'<h4>확인 포인트 {n}</h4>'
+                + ''.join(f'<p>{escape(v)}</p>' for v in parts)
+                + ('<p>원문을 통해 적용 조건을 확인해 주세요.</p>' if not parts else '')
+                + (f'<div class="fc-clause-sources">{evidence_html}</div>' if evidence_html else '')
+                + '</div>', unsafe_allow_html=True,
+            )
+            if isinstance(flag.get("questions"), list):
+                qs.extend(q.strip() for q in flag["questions"] if isinstance(q, str) and q.strip())
+        questions(list(dict.fromkeys(qs)))
+        st.caption("조항의 실제 적용 범위와 적법성은 전체 계약서 및 관련 자료를 통해 별도로 확인해야 합니다.")
+
+
 def group_document_findings(findings):
     """Group comparison findings by issue type so the UI avoids near-duplicate cards."""
     result = []
     comparison_groups = {}
+    clause_groups = {}
 
     for flag in findings:
         issue = str(flag.get("issue") or "")
         evidence = str(flag.get("evidence") or "")
-        if "감사보고서" in issue and "정보공개서" in issue:
+        clause = _clause_parts(flag)
+        if clause is not None:
+            category, _ = clause
+            if category not in clause_groups:
+                clause_groups[category] = {"kind": "contract_clause_group", "category": category, "items": []}
+                result.append(clause_groups[category])
+            clause_groups[category]["items"].append(flag)
+        elif "감사보고서" in issue and "정보공개서" in issue:
             meta = _comparison_group_meta(issue, evidence)
             key = meta["group_key"]
             if key not in comparison_groups:
@@ -726,13 +817,7 @@ def show_document_comparison(group, index):
         description += "\n\n대상 거래처: " + ", ".join(parties)
 
     with st.container(key=f"document_card_{index}", border=True):
-        st.markdown(
-            '<div class="fc-finding-heading">'
-            f'<span class="fc-finding-number">{index:02d}</span>'
-            '<div><span class="fc-finding-category">문서 비교</span>'
-            f'<h3>{escape(title)}</h3></div></div>',
-            unsafe_allow_html=True,
-        )
+        _finding_heading(index, "문서 비교", title)
         plain(description)
         render_report_table(pd.DataFrame(rows).drop_duplicates())
         st.caption("자동 비교 결과이며 실제 거래의 불일치, 위법성 또는 기업 위험을 확정하지 않습니다.")
@@ -869,17 +954,7 @@ def show_document_finding(flag, index):
         key=f"document_card_{index}",
         border=True,
     ):
-        st.markdown(
-            '<div class="fc-finding-heading">'
-            f'<span class="fc-finding-number">{index:02d}</span>'
-            '<div>'
-            f'<span class="fc-finding-category">'
-            f'{escape(category)}</span>'
-            f'<h3>{escape(title)}</h3>'
-            '</div></div>',
-            unsafe_allow_html=True,
-        )
-
+        _finding_heading(index, category, title)
         plain(description)
 
         if qs:
@@ -932,17 +1007,13 @@ def show_document_notices(notices):
         return
 
     st.markdown(
-        '<h3 class="fc-document-group-title">문서 분석의 한계</h3>',
-        unsafe_allow_html=True,
-    )
-    st.markdown(
-        '<div class="fc-document-limit-card">'
-        '<ul>'
+        '<div class="fc-analysis-notice fc-limit-notice" role="note">'
+        '<h3>문서 분석의 한계</h3>'
+        '<ul class="fc-analysis-notice-list">'
         + "".join(f"<li>{escape(message)}</li>" for message in messages)
         + '</ul>'
-        '<p>이는 서비스의 분석 범위에 관한 안내이며, 기업의 재무상 위험을 의미하지 않습니다.</p>'
-        '</div>',
-        unsafe_allow_html=True,
+        '<p class="fc-analysis-notice-foot">이는 서비스의 분석 범위에 관한 안내이며, 기업의 재무상 위험을 의미하지 않습니다.</p>'
+        '</div>', unsafe_allow_html=True,
     )
 
 
@@ -1057,6 +1128,8 @@ def show_diagnosis(diagnosis: dict, available: dict) -> None:
             for i, flag in enumerate(group_document_findings(findings), 1):
                 if flag.get("kind") == "document_comparison":
                     show_document_comparison(flag, i)
+                elif flag.get("kind") == "contract_clause_group":
+                    show_contract_clause_group(flag, i)
                 else:
                     show_document_finding(flag, i)
         else:
@@ -1106,9 +1179,9 @@ def show_diagnosis(diagnosis: dict, available: dict) -> None:
                 + '</dl></section>', unsafe_allow_html=True,
             )
             st.markdown(
-                '<aside class="fc-report-limitations"><h3>서비스의 한계</h3>'
+                '<aside class="fc-analysis-notice fc-limit-notice" role="note"><h3>서비스의 한계</h3>'
                 f'<p>{escape(DISCLAIMER)}</p>'
-                '<p>계약의 적법성이나 실제 창업 성공 가능성을 판단하지 않습니다.</p></aside>',
+                '<p class="fc-analysis-notice-foot">계약의 적법성이나 실제 창업 성공 가능성을 판단하지 않습니다.</p></aside>',
                 unsafe_allow_html=True,
             )
     with st.container(key="diagnosis_next"):
