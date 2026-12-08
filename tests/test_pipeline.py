@@ -61,6 +61,44 @@ def _tables() -> dict[str, pd.DataFrame]:
     }
 
 
+def _reference_tables() -> dict[str, pd.DataFrame]:
+    return {
+        "brand_industry_map.csv": pd.DataFrame(
+            [{
+                "brand": BRAND,
+                "analysis_year": YEAR,
+                "industry_code": "G46",
+                "industry_name": "도매 및 상품중개업",
+                "mapping_status": "confirmed",
+                "benchmark_status": "available",
+            }]
+        ),
+        "bok_benchmarks.csv": pd.DataFrame(
+            [
+                {
+                    "reference_year": YEAR,
+                    "industry_code": "G46",
+                    "industry_name": "도매 및 상품중개업",
+                    "company_size": "전체 기업",
+                    "metric": metric,
+                    "statistic": statistic,
+                    "value": value,
+                    "available": True,
+                    "source_file": "테스트 기준자료",
+                    "source_url": "https://example.com",
+                    "source_note": "테스트",
+                }
+                for metric, statistic, value in (
+                    ("debt_ratio", "aggregate", 104.5),
+                    ("operating_margin", "aggregate", 3.04),
+                    ("debt_ratio", "median", 112.5),
+                    ("operating_margin", "median", 1.8),
+                )
+            ]
+        ),
+    }
+
+
 def _user_input() -> dict[str, object]:
     return {
         "brand": BRAND,
@@ -92,7 +130,9 @@ def _mock_llm(prompt: str) -> str:
 
 
 def test_run_checkup_normal_path_returns_expected_values_and_keys():
-    result = run_checkup(_user_input(), _tables(), _mock_llm)
+    result = run_checkup(
+        _user_input(), _tables(), _mock_llm, _reference_tables()
+    )
 
     assert set(result) == {
         "user_input",
@@ -103,6 +143,7 @@ def test_run_checkup_normal_path_returns_expected_values_and_keys():
         "ratios",
         "termination_rate",
         "signals",
+        "benchmark",
         "freshness",
         "review_flags",
         "audit_text",
@@ -125,6 +166,11 @@ def test_run_checkup_normal_path_returns_expected_values_and_keys():
         "capital_status": "정상",
     }
     assert result["termination_rate"] == pytest.approx(2.0)
+    assert result["benchmark"]["industry_code"] == "G46"
+    assert result["benchmark"]["metrics"] == {
+        "debt_ratio": pytest.approx(104.5),
+        "operating_margin": pytest.approx(3.04),
+    }
     assert result["freshness"] == []
     assert result["warnings"] == []
     assert result["audit_text"] == "특수관계자 거래 없음"
@@ -145,7 +191,7 @@ def test_run_checkup_missing_brand_raises_pipeline_error():
     user_input = {**_user_input(), "brand": "없는브랜드"}
 
     with pytest.raises(PipelineError, match="브랜드.*자료가 없습니다"):
-        run_checkup(user_input, _tables(), _mock_llm)
+        run_checkup(user_input, _tables(), _mock_llm, _reference_tables())
 
 
 def test_run_checkup_missing_required_column_raises_pipeline_error():
@@ -155,4 +201,17 @@ def test_run_checkup_missing_required_column_raises_pipeline_error():
     )
 
     with pytest.raises(PipelineError, match="hq_financials.csv에 필수 컬럼이 없습니다"):
-        run_checkup(_user_input(), tables, _mock_llm)
+        run_checkup(
+            _user_input(), tables, _mock_llm, _reference_tables()
+        )
+
+
+def test_run_checkup_rejects_brand_without_comparison_industry():
+    references = _reference_tables()
+    mapping = references["brand_industry_map.csv"]
+    mapping.loc[0, "industry_code"] = "UNMAPPED"
+    mapping.loc[0, "mapping_status"] = "unmapped"
+    mapping.loc[0, "benchmark_status"] = "not_applicable"
+
+    with pytest.raises(PipelineError, match="지원 대상이 아닙니다"):
+        run_checkup(_user_input(), _tables(), _mock_llm, references)

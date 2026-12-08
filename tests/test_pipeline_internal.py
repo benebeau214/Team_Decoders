@@ -180,7 +180,14 @@ def test_brand_options_use_financial_and_disclosure_intersection():
     financial = pd.DataFrame({"brand": [" A ", "B", None]})
     disclosure = pd.DataFrame({"brand": ["A", "C", " "]})
 
-    assert common_brands(financial, disclosure) == ["A"]
+    assert common_brands(financial, disclosure, allowed_brands=["A", "B"]) == ["A"]
+
+
+def test_brand_options_exclude_unmapped_brand_from_default_reference_data():
+    financial = pd.DataFrame({"brand": ["공차", "더리터"]})
+    disclosure = pd.DataFrame({"brand": ["공차", "더리터"]})
+
+    assert common_brands(financial, disclosure) == ["공차"]
 
 
 def test_document_extraction_exceptions_are_logged_and_reported_independently(
