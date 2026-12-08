@@ -47,15 +47,55 @@ def test_unmapped_brand_is_not_silently_assigned_an_industry():
         get_brand_benchmark("더리터", 2025, tables)
 
 
-def test_year_mismatch_is_reported_without_falling_back():
+def test_year_mismatch_uses_requested_year_benchmark_with_warning():
     tables = load_reference_tables()
 
     result = get_brand_benchmark("공차", 2024, tables)
 
-    assert result["available"] is False
+    assert result["available"] is True
     assert result["metrics"] == {
-        "debt_ratio": None,
-        "operating_margin": None,
+        "debt_ratio": pytest.approx(106.0),
+        "operating_margin": pytest.approx(3.08),
+    }
+    assert result["medians"] == {
+        "debt_ratio": pytest.approx(116.3),
+        "operating_margin": pytest.approx(1.9),
     }
     assert any("일치하지 않습니다" in warning for warning in result["warnings"])
+    assert any("2024년 업종 기준값을 적용" in warning for warning in result["warnings"])
+
+
+@pytest.mark.parametrize(
+    ("brand", "industry_code", "expected_metrics"),
+    [
+        (
+            "도미노피자",
+            "I56",
+            {"debt_ratio": 205.18, "operating_margin": 3.15},
+        ),
+        (
+            "투썸플레이스",
+            "G46",
+            {"debt_ratio": 106.0, "operating_margin": 3.08},
+        ),
+    ],
+)
+def test_2024_brands_use_2024_benchmark_and_report_mapping_year_mismatch(
+    brand,
+    industry_code,
+    expected_metrics,
+):
+    tables = load_reference_tables()
+
+    result = get_brand_benchmark(brand, 2024, tables)
+
+    assert result["available"] is True
+    assert result["reference_year"] == 2024
+    assert result["industry_code"] == industry_code
+    assert result["metrics"] == {
+        metric: pytest.approx(value)
+        for metric, value in expected_metrics.items()
+    }
+    assert any("기준연도(2025)" in warning for warning in result["warnings"])
+    assert any("분석 기준연도(2024)" in warning for warning in result["warnings"])
 

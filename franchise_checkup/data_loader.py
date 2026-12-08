@@ -253,10 +253,12 @@ def get_brand_benchmark(
     reference_year: int,
     reference_tables: dict[str, pd.DataFrame],
 ) -> dict[str, Any]:
-    """브랜드를 같은 연도의 한국은행 업종 종합값과 연결한다.
+    """브랜드를 재무 분석연도의 한국은행 업종 기준값과 연결한다.
 
-    기준연도가 매핑의 분석연도와 다르거나 필수 종합값이 없으면 값을 임의로
-    대체하지 않고 ``available=False``와 경고를 반환한다.
+    업종 매핑 근거연도와 재무 분석연도가 다르면 그 차이를 경고하되,
+    요청한 재무 분석연도의 기준값이 존재하는 경우에는 해당 값을 반환한다.
+    필수 종합값이 없을 때만 값을 임의로 대체하지 않고 ``available=False``와
+    경고를 반환한다.
     """
     if not isinstance(brand, str) or not brand.strip():
         raise ValueError("brand must be a non-empty string")
@@ -296,40 +298,41 @@ def get_brand_benchmark(
     if mapping_year != reference_year:
         warnings.append(
             f"{brand_name}의 업종 매핑 기준연도({mapping_year})와 분석 기준연도"
-            f"({reference_year})가 일치하지 않습니다."
+            f"({reference_year})가 일치하지 않습니다. {reference_year}년 업종 "
+            "기준값을 적용했으므로 매핑 근거연도를 함께 확인해 주세요."
         )
-    else:
-        selected = benchmarks.loc[
-            (benchmarks["reference_year"] == reference_year)
-            & (benchmarks["industry_code"] == row["industry_code"])
-            & (benchmarks["company_size"] == "전체 기업")
-        ]
-        for metric in metrics:
-            aggregate = selected.loc[
-                (selected["metric"] == metric)
-                & (selected["statistic"] == "aggregate")
-            ]
-            if len(aggregate) == 1 and bool(aggregate.iloc[0]["available"]):
-                metrics[metric] = float(aggregate.iloc[0]["value"])
-                source = aggregate.iloc[0]
-                sources.append({
-                    "metric": metric,
-                    "source_file": source["source_file"],
-                    "source_url": source["source_url"],
-                    "source_note": source["source_note"],
-                })
-            else:
-                warnings.append(
-                    f"{reference_year}년 {row['industry_code']} 업종의 {metric} 종합값을 "
-                    "확인할 수 없습니다."
-                )
 
-            median = selected.loc[
-                (selected["metric"] == metric)
-                & (selected["statistic"] == "median")
-            ]
-            if len(median) == 1 and bool(median.iloc[0]["available"]):
-                medians[metric] = float(median.iloc[0]["value"])
+    selected = benchmarks.loc[
+        (benchmarks["reference_year"] == reference_year)
+        & (benchmarks["industry_code"] == row["industry_code"])
+        & (benchmarks["company_size"] == "전체 기업")
+    ]
+    for metric in metrics:
+        aggregate = selected.loc[
+            (selected["metric"] == metric)
+            & (selected["statistic"] == "aggregate")
+        ]
+        if len(aggregate) == 1 and bool(aggregate.iloc[0]["available"]):
+            metrics[metric] = float(aggregate.iloc[0]["value"])
+            source = aggregate.iloc[0]
+            sources.append({
+                "metric": metric,
+                "source_file": source["source_file"],
+                "source_url": source["source_url"],
+                "source_note": source["source_note"],
+            })
+        else:
+            warnings.append(
+                f"{reference_year}년 {row['industry_code']} 업종의 {metric} 종합값을 "
+                "확인할 수 없습니다."
+            )
+
+        median = selected.loc[
+            (selected["metric"] == metric)
+            & (selected["statistic"] == "median")
+        ]
+        if len(median) == 1 and bool(median.iloc[0]["available"]):
+            medians[metric] = float(median.iloc[0]["value"])
 
     return {
         "brand": brand_name,
