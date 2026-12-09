@@ -130,7 +130,7 @@ def _real_llm_call(prompt: str) -> str:
         raise LLMCallError("ANTHROPIC_API_KEY가 설정되어 있지 않습니다.")
 
     model = os.getenv("ANTHROPIC_MODEL", "claude-haiku-5-5").strip()
-    max_tokens = int(os.getenv("ANTHROPIC_MAX_TOKENS", "2048"))
+    max_tokens = int(os.getenv("ANTHROPIC_MAX_TOKENS", "8192"))
     is_personal_report = prompt.lstrip().startswith("<personalized_report>")
     if is_personal_report:
         max_tokens = int(os.getenv("ANTHROPIC_REPORT_MAX_TOKENS", str(max(max_tokens, 4096))))
