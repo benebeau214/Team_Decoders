@@ -75,7 +75,7 @@ def test_real_mode_sends_prompt_and_returns_text(monkeypatch):
 def test_haiku_json_request_reserves_output_limit_for_text(monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
     monkeypatch.setenv("ANTHROPIC_MODEL", "claude-haiku-5-5")
-    monkeypatch.setenv("ANTHROPIC_MAX_TOKENS", "2048")
+    monkeypatch.setenv("ANTHROPIC_MAX_TOKENS", "8192")
     monkeypatch.delenv("ANTHROPIC_REPORT_MAX_TOKENS", raising=False)
     sdk_factory = Mock()
     create_message = sdk_factory.return_value.messages.create
