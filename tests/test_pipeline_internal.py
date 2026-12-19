@@ -1,4 +1,5 @@
 import pandas as pd
+import pytest
 
 from franchise_checkup.pipeline import (
     _audit_review_flags,
@@ -100,10 +101,9 @@ def test_partial_audit_extraction_keeps_deals_and_errors_and_cross_checks():
     assert called == [[deal]]
     assert any(flag["issue"].startswith("특수관계자 거래 확인") for flag in flags)
     assert any("부분 실패" in flag["issue"] for flag in flags)
-    assert any(
-        "항목 추출 오류" in flag["issue"] and "invalid_fields" in flag["evidence"]
-        for flag in flags
-    )
+    partial_flag = next(flag for flag in flags if "부분 실패" in flag["issue"])
+    assert "필수 형식 오류 1건" in partial_flag["evidence"]
+    assert "invalid_fields" not in partial_flag["evidence"]
     assert any(flag["issue"] == "교차 결과" for flag in flags)
 
 
@@ -203,6 +203,26 @@ def test_document_extraction_exceptions_are_logged_and_reported_independently(
     assert "원문을 확인" in clause_flags[0]["evidence"]
     assert "Related-party extraction failed" in caplog.text
     assert "Unfavorable-clause extraction failed" in caplog.text
+
+
+@pytest.mark.parametrize("status", ["token_limit", "llm_error", "parse_error", "validation_error"])
+def test_document_extraction_status_is_not_exposed_to_users(status):
+    audit_flags = _audit_review_flags(
+        "원문",
+        {},
+        lambda _text, _llm: {"status": status, "items": []},
+        lambda *_args: [],
+        lambda _prompt: "{}",
+    )
+    clause_flags = _safe_clause_review_flags(
+        "원문",
+        lambda _text, _llm: {"status": status, "items": [], "dropped": 0},
+        lambda _prompt: "{}",
+    )
+
+    displayed = str(audit_flags + clause_flags)
+    assert status not in displayed
+    assert "원문을 직접 확인해 주세요" in displayed
 
 
 def test_cross_check_exception_is_logged_and_returned_as_actionable_flag(caplog):

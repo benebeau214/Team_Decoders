@@ -1,10 +1,12 @@
 import json
+import re
 from html import unescape
 from unittest.mock import Mock
 
 import pandas as pd
 import pytest
 
+import llm_client
 from llm_client import LLMCallError, llm_call as shared_mock_llm_call
 
 from franchise_checkup.llm_tasks import (
@@ -85,11 +87,436 @@ def test_personal_report_schema_validation_and_prompt(personal_inputs, personal_
     assert "unrecoverable은 회수 불가" in prompt
     assert "long_term은 uncertain_months 기준 초과" in prompt
     assert data["signals"] == personal_inputs[0]["signals"]
-    assert "새로운 수치를 계산하거나 위험 등급을 생성하지 마세요" in prompt
+    assert "단순 파생 계산도 허용합니다" in prompt
+    assert "어떤 제공값을 이용했는지" in prompt
     assert "질문형 제목" in prompt
     assert "category 허용값: 재무, 투자, 계약, 문서" in prompt
     assert "개인의 투자 조건이나 회수 시나리오와 연결" in prompt
-    assert "관련 사용자 입력을 구체적으로 인용" in prompt
+    assert "항목 수를 임의로 줄이지 말고" in prompt
+    assert "확인할 가치가 있는 내용은 누락하지 마세요" in prompt
+    assert "summary.common_risks에는 입력의 common_risks 목록을 그대로" in prompt
+    assert "대출 부담·월 이자·장기 회수 기간이 같은 자금 계획" in prompt
+    assert "본사의 재무 건전성은 사용자의 대출을 대신 상환하거나" in prompt
+    assert "각각 독립적으로 확인해야 할 위험과 의사결정 조건" in prompt
+    assert "보수·평균·낙관 시나리오는 각각 별도 항목으로 만들지 말고" in prompt
+    assert "계약 해지·종료율과 해지 사유·위약금·종료 조건" in prompt
+    assert "확인 행동이 다른 계약 쟁점은 별도 항목으로 유지" in prompt
+    assert "추출 성공·실패·제외 건수·오류 건수" in prompt
+    assert "evidence_ids" in prompt
+    assert "evidence 문자열을 직접 작성하지 마세요" in prompt
+    assert "사용자용 문장에는 절대로 쓰지 마세요" in prompt
+    assert data["evidence_facts"]
+
+
+def test_personal_report_materializes_selected_evidence_ids(
+    personal_inputs, personal_response
+):
+    captured = {}
+
+    def llm(prompt):
+        payload = prompt.split("<analysis_data>", 1)[1].removesuffix("</analysis_data>")
+        data = json.loads(unescape(payload))
+        captured["data"] = data
+        fact_id = next(iter(data["evidence_facts"]))
+        response = {
+            **personal_response,
+            "summary": {
+                **personal_response["summary"],
+                "common_risks": data["common_risks"],
+            },
+            "review_items": [{
+                key: value
+                for key, value in personal_response["review_items"][0].items()
+                if key != "evidence"
+            } | {"evidence_ids": [fact_id]}],
+        }
+        return json.dumps(response, ensure_ascii=False)
+
+    result = write_personalized_report(*personal_inputs, llm)
+
+    fact_id = next(iter(captured["data"]["evidence_facts"]))
+    assert result["status"] == "success"
+    assert result["report"]["review_items"][0]["evidence"] == (
+        captured["data"]["evidence_facts"][fact_id]
+    )
+    assert "evidence_ids" not in result["report"]["review_items"][0]
+
+
+def test_personal_report_removes_evidence_ids_from_user_narrative(
+    personal_inputs, personal_response
+):
+    def llm(prompt):
+        payload = prompt.split("<analysis_data>", 1)[1].removesuffix("</analysis_data>")
+        data = json.loads(unescape(payload))
+        fact_ids = list(data["evidence_facts"])[:3]
+        return json.dumps({
+            "summary": {
+                "headline": "투자 조건을 확인하세요 (F001, F002).",
+                "common_risks": data["common_risks"],
+            },
+            "review_items": [{
+                "category": "투자",
+                "factor": "회수 계획을 어떻게 세울까요? [F001/F002]",
+                "impact": "세 시나리오를 비교해야 합니다 (F001, F002, F003).",
+                "evidence_ids": fact_ids,
+                "questions": ["운영자금을 확보했나요? 근거 ID F003"],
+            }],
+            "disclaimer": DISCLAIMER,
+        }, ensure_ascii=False)
+
+    result = write_personalized_report(*personal_inputs, llm)
+
+    assert result["status"] == "success"
+    report = result["report"]
+    assert not re.search(r"F\d{3}", report["summary"]["headline"])
+    item = report["review_items"][0]
+    assert not re.search(r"F\d{3}", item["factor"])
+    assert not re.search(r"F\d{3}", item["impact"])
+    assert not re.search(r"F\d{3}", " ".join(item["questions"]))
+    assert item["evidence"]
+
+
+def test_personal_report_formats_financial_values_and_explains_review_level(
+    personal_inputs, personal_response
+):
+    personal_inputs[0]["signals"] = [
+        {"item": "부채비율", "level": "낮음", "value": 22.82780832638173},
+        {"item": "영업이익률", "level": "높음", "value": -7.56230396125144},
+        {"item": "자본잠식", "level": "낮음", "value": "정상"},
+    ]
+
+    def llm(prompt):
+        payload = prompt.split("<analysis_data>", 1)[1].removesuffix("</analysis_data>")
+        data = json.loads(unescape(payload))
+        signal_ids = [
+            fact_id
+            for fact_id, text in data["evidence_facts"].items()
+            if "부채비율" in text or "영업이익률" in text or "자본 상태" in text
+        ]
+        return json.dumps({
+            **personal_response,
+            "summary": {
+                **personal_response["summary"],
+                "common_risks": data["common_risks"],
+            },
+            "review_items": [{
+                "category": "재무",
+                "factor": "본사 재무 상태에서 무엇을 확인해야 하나요?",
+                "impact": (
+                    "부채비율은 22.83%이고 영업이익률은 -7.56%로 영업손실입니다. "
+                    "자본 상태는 정상이며 검토 필요도 높은 항목의 개선 계획을 확인하세요."
+                ),
+                "evidence_ids": signal_ids,
+                "questions": ["최근 손실의 원인과 개선 계획을 확인했나요?"],
+            }],
+        }, ensure_ascii=False)
+
+    result = write_personalized_report(*personal_inputs, llm)
+
+    assert result["status"] == "success"
+    report = result["report"]
+    impact = report["review_items"][0]["impact"]
+    evidence = report["review_items"][0]["evidence"]
+    assert "부채비율은 22.83%" in impact
+    assert "영업이익률은 -7.56%" in impact
+    assert "부채비율: 22.83% · 검토 필요도 낮음" in evidence
+    assert "영업이익률: -7.56% · 영업손실 · 검토 필요도 높음" in evidence
+    assert "자본 상태: 정상 · 검토 필요도 낮음" in evidence
+    assert "22.82780832638173" not in evidence
+    assert report["summary"]["common_risks"] == [
+        "영업이익률: -7.56% · 영업손실 · 검토 필요도 높음"
+    ]
+
+
+def test_personal_report_materializes_ids_returned_under_evidence_alias(
+    personal_inputs, personal_response
+):
+    captured = {}
+
+    def llm(prompt):
+        payload = prompt.split("<analysis_data>", 1)[1].removesuffix("</analysis_data>")
+        data = json.loads(unescape(payload))
+        captured["facts"] = data["evidence_facts"]
+        fact_ids = list(data["evidence_facts"])[:2]
+        source = personal_response["review_items"][0]
+        return json.dumps({
+            **personal_response,
+            "review_items": [{
+                **source,
+                "evidence": ", ".join(fact_ids),
+            }],
+        }, ensure_ascii=False)
+
+    result = write_personalized_report(*personal_inputs, llm)
+
+    item = result["report"]["review_items"][0]
+    assert result["status"] == "success"
+    assert not any(fact_id in item["evidence"] for fact_id in captured["facts"])
+    assert all(
+        captured["facts"][fact_id] in item["evidence"]
+        for fact_id in list(captured["facts"])[:2]
+    )
+
+
+def test_personal_report_preserves_all_titles_without_category_grouping(
+    personal_inputs, personal_response
+):
+    expected_titles = [
+        "손실이 이어질 때 운영자금은 얼마나 버틸 수 있나요?",
+        "장기 회수 부담과 계약 종료 조건을 함께 확인했나요?",
+        "대출 상환 중 본사 지원이 필요한 시점은 언제인가요?",
+        "네 번째 후순위 항목인가요?",
+    ]
+
+    def llm(prompt):
+        payload = prompt.split("<analysis_data>", 1)[1].removesuffix("</analysis_data>")
+        data = json.loads(unescape(payload))
+        fact_ids = list(data["evidence_facts"])[:2]
+        factors = expected_titles
+        return json.dumps({
+            "summary": {"headline": "우선 확인 순서입니다.", "common_risks": []},
+            "review_items": [
+                {
+                    "category": "투자" if index != 1 else "계약",
+                    "factor": factor,
+                    "impact": f"서로 다른 근거를 연결한 {index + 1}번째 해설입니다.",
+                    "evidence_ids": fact_ids,
+                    "questions": [f"{index + 1}번째 확인 질문인가요?"],
+                }
+                for index, factor in enumerate(factors)
+            ],
+            "disclaimer": DISCLAIMER,
+        }, ensure_ascii=False)
+
+    result = write_personalized_report(*personal_inputs, llm)
+
+    assert result["status"] == "success"
+    assert [item["factor"] for item in result["report"]["review_items"]] == expected_titles
+    assert len(result["report"]["summary"]["common_risks"]) == 1
+    assert "부채비율: 250%" in result["report"]["summary"]["common_risks"][0]
+
+
+def test_personal_report_hides_internal_extraction_counts_and_process_items(
+    personal_inputs, personal_response
+):
+    personal_inputs[0]["review_flags"] = [
+        {
+            "issue": "원문 근거가 확인되지 않아 제외된 추출 결과",
+            "evidence": "제외 건수: 3",
+        },
+        {
+            "issue": "점주 확인 조항: 계약 해지",
+            "evidence": "계약 해지 사유와 비용을 원문에서 확인해야 합니다.",
+        },
+    ]
+    captured = {}
+
+    def llm(prompt):
+        payload = prompt.split("<analysis_data>", 1)[1].removesuffix("</analysis_data>")
+        data = json.loads(unescape(payload))
+        captured["data"] = data
+        fact_id = next(
+            fact_id
+            for fact_id, text in data["evidence_facts"].items()
+            if "계약 해지" in text
+        )
+        return json.dumps({
+            "summary": {"headline": "확인 사항입니다.", "common_risks": []},
+            "review_items": [
+                {
+                    "category": "문서",
+                    "factor": "제외된 추출 결과 3건은 무엇인가요?",
+                    "impact": "자동 분석 결과를 확인하세요.",
+                    "evidence_ids": [fact_id],
+                    "questions": ["제외 건수는 몇 건인가요?"],
+                },
+                {
+                    "category": "계약",
+                    "factor": "계약 해지 전에 어떤 비용을 확인해야 하나요?",
+                    "impact": "계약 해지 사유와 비용을 원문에서 확인하세요.",
+                    "evidence_ids": [fact_id],
+                    "questions": ["중도 해지 비용은 얼마인가요?"],
+                },
+            ],
+            "disclaimer": DISCLAIMER,
+        }, ensure_ascii=False)
+
+    result = write_personalized_report(*personal_inputs, llm)
+
+    serialized = json.dumps(captured["data"], ensure_ascii=False)
+    assert "제외 건수" not in serialized
+    assert "원문 근거가 확인되지 않아 제외된 추출 결과" not in serialized
+    assert [item["factor"] for item in result["report"]["review_items"]] == [
+        "계약 해지 전에 어떤 비용을 확인해야 하나요?"
+    ]
+
+
+def test_personal_report_preserves_verified_contract_rate(personal_inputs, personal_response):
+    personal_inputs[0]["review_flags"] = [{
+        "issue": "계약 종료율 확인",
+        "evidence": (
+            "2025년 계약 해지·종료 비율은 3.10%입니다. "
+            "공인 비교 기준이 없어 검토 필요도에는 반영하지 않았습니다."
+        ),
+    }]
+
+    def llm(prompt):
+        payload = prompt.split("<analysis_data>", 1)[1].removesuffix("</analysis_data>")
+        data = json.loads(unescape(payload))
+        fact_id = next(
+            fact_id
+            for fact_id, text in data["evidence_facts"].items()
+            if "계약 종료율" in text
+        )
+        return json.dumps({
+            **personal_response,
+            "summary": {
+                **personal_response["summary"],
+                "common_risks": data["common_risks"],
+            },
+            "review_items": [{
+                "category": "계약",
+                "factor": "계약 전에 어떤 조항을 확인해야 하나요?",
+                "impact": (
+                    "2025년 계약 해지·종료 비율은 3.10%입니다. "
+                    "계약 종료와 비용 부담 조건을 원문에서 확인하세요."
+                ),
+                "evidence_ids": [fact_id],
+                "questions": ["계약 종료 사유와 비용을 확인했나요?"],
+            }],
+        }, ensure_ascii=False)
+
+    result = write_personalized_report(*personal_inputs, llm)
+
+    assert result["status"] == "success"
+    impact = result["report"]["review_items"][0]["impact"]
+    assert "2025년 계약 해지·종료 비율은 3.10%" in impact
+
+
+def test_personal_report_allows_derived_numbers_outside_python_evidence(
+    personal_inputs, personal_response
+):
+    def llm(prompt):
+        payload = prompt.split("<analysis_data>", 1)[1].removesuffix("</analysis_data>")
+        data = json.loads(unescape(payload))
+        fact_id = next(iter(data["evidence_facts"]))
+        response = {
+            **personal_response,
+            "summary": {
+                **personal_response["summary"],
+                "common_risks": data["common_risks"],
+            },
+            "review_items": [{
+                **{
+                    key: value
+                    for key, value in personal_response["review_items"][0].items()
+                    if key != "evidence"
+                },
+                "impact": "대출 비중 9.57%와 2가지 부담을 확인해야 합니다.",
+                "evidence_ids": [fact_id],
+            }],
+        }
+        return json.dumps(response, ensure_ascii=False)
+
+    result = write_personalized_report(*personal_inputs, llm)
+
+    assert result["status"] == "success"
+    impact = result["report"]["review_items"][0]["impact"]
+    assert "9.57%" in impact
+    assert "2가지" in impact
+
+
+def test_personal_report_corrects_only_misquoted_source_values(
+    personal_inputs, personal_response
+):
+    def llm(prompt):
+        payload = prompt.split("<analysis_data>", 1)[1].removesuffix("</analysis_data>")
+        data = json.loads(unescape(payload))
+        fact_id = next(iter(data["evidence_facts"]))
+        return json.dumps({
+            **personal_response,
+            "summary": {
+                **personal_response["summary"],
+                "common_risks": data["common_risks"],
+            },
+            "review_items": [{
+                "category": "투자",
+                "factor": "내 조건에서 투자금 회수를 어떻게 준비하나요?",
+                "impact": (
+                    "대출금은 9,000만 원이고 연 금리는 9.9%입니다. "
+                    "대출 비중은 새로 계산한 46.67%입니다. "
+                    "평균 시나리오 회수기간은 50개월입니다."
+                ),
+                "evidence_ids": [fact_id],
+                "questions": ["상환 계획을 확인했나요?"],
+            }],
+        }, ensure_ascii=False)
+
+    result = write_personalized_report(*personal_inputs, llm)
+
+    assert result["status"] == "success"
+    impact = result["report"]["review_items"][0]["impact"]
+    assert "대출금은 7,000만 원" in impact
+    assert "연 금리는 5.2%" in impact
+    assert "대출 비중은 새로 계산한 46.67%" in impact
+    assert "평균 시나리오 회수기간은 75.5개월" in impact
+
+
+def test_personal_report_replaces_unknown_evidence_id(personal_inputs, personal_response):
+    def llm(prompt):
+        payload = prompt.split("<analysis_data>", 1)[1].removesuffix("</analysis_data>")
+        data = json.loads(unescape(payload))
+        response = {
+            **personal_response,
+            "summary": {
+                **personal_response["summary"],
+                "common_risks": data["common_risks"],
+            },
+            "review_items": [{
+                key: value
+                for key, value in personal_response["review_items"][0].items()
+                if key != "evidence"
+            } | {"evidence_ids": ["F999"]}],
+        }
+        return json.dumps(response, ensure_ascii=False)
+
+    result = write_personalized_report(*personal_inputs, llm)
+
+    assert result["status"] == "success"
+    assert "F999" not in str(result["report"])
+    assert result["report"]["review_items"][0]["evidence"]
+
+
+def test_personal_report_normalizes_minor_evidence_id_shape_differences(
+    personal_inputs, personal_response
+):
+    def llm(prompt):
+        payload = prompt.split("<analysis_data>", 1)[1].removesuffix("</analysis_data>")
+        data = json.loads(unescape(payload))
+        fact_id = next(iter(data["evidence_facts"]))
+        source = personal_response["review_items"][0]
+        return json.dumps({
+            **personal_response,
+            "summary": {
+                **personal_response["summary"],
+                "common_risks": data["common_risks"],
+            },
+            "review_items": [{
+                "category": source["category"],
+                "impact": source["impact"],
+                "evidence": "LLM이 직접 작성한 근거는 사용하지 않음",
+                "evidence_ids": fact_id,
+                "questions": [],
+            }],
+        }, ensure_ascii=False)
+
+    result = write_personalized_report(*personal_inputs, llm)
+
+    assert result["status"] == "success"
+    item = result["report"]["review_items"][0]
+    assert item["evidence"] != "LLM이 직접 작성한 근거는 사용하지 않음"
+    assert item["questions"]
+    assert item["factor"].endswith("?")
 
 
 def test_personal_report_preserves_new_diagnosis_levels(personal_inputs, personal_response):
@@ -119,11 +546,149 @@ def test_personal_report_preserves_new_diagnosis_levels(personal_inputs, persona
     assert data["overall_level"] == diagnosis["overall_level"]
     assert data["overall_reason"] == diagnosis["overall_reason"]
     fallback = write_personalized_report(*personal_inputs, Mock(side_effect=TimeoutError()))
-    assert fallback["report"]["summary"]["common_risks"] == common_risks
+    assert fallback["report"]["summary"]["common_risks"] == [
+        "부채비율: 수치 확인 필요 · 검토 필요도 보통",
+        "영업이익률: 수치 확인 필요 · 검토 필요도 높음",
+        "자본 상태: 수치 확인 필요 · 검토 필요도 자료 확인 필요",
+    ]
+
+
+def test_personal_report_logs_numbers_absent_from_source(
+    personal_inputs, personal_response, caplog
+):
+    personal_response["review_items"][0]["evidence"] = "회수 기간 9999개월"
+    llm = Mock(return_value=json.dumps(personal_response, ensure_ascii=False))
+
+    with caplog.at_level("WARNING"):
+        result = write_personalized_report(*personal_inputs, llm)
+
+    assert result["status"] == "fallback"
+    assert "Personalized report contains unsupported payback months" in caplog.text
+    assert "9999" in caplog.text
+
+
+def test_personal_report_accepts_equivalent_money_unit(personal_inputs, personal_response):
+    personal_response["review_items"][0]["evidence"] = "입력 대출금 7,000만 원"
+
+    result = write_personalized_report(
+        *personal_inputs,
+        Mock(return_value=json.dumps(personal_response, ensure_ascii=False)),
+    )
+
+    assert result == {"status": "success", "report": personal_response}
+
+
+def test_personal_report_accepts_compound_eok_and_manwon(personal_inputs, personal_response):
+    personal_response["review_items"][0]["evidence"] = "계산된 총투자금 1억 5,000만 원"
+
+    result = write_personalized_report(
+        *personal_inputs,
+        Mock(return_value=json.dumps(personal_response, ensure_ascii=False)),
+    )
+
+    assert result == {"status": "success", "report": personal_response}
+
+
+def test_personal_report_accepts_supplied_average_sales(personal_inputs, personal_response):
+    personal_response["review_items"][0]["evidence"] = "지역 연평균 매출 24,000만 원"
+
+    result = write_personalized_report(
+        *personal_inputs,
+        Mock(return_value=json.dumps(personal_response, ensure_ascii=False)),
+    )
+
+    assert result == {"status": "success", "report": personal_response}
+
+
+def test_personal_report_accepts_supplied_monthly_profit(personal_inputs, personal_response):
+    personal_inputs[1]["payback_df"]["monthly_net_profit"] = [100.0, 200.5, 300.0]
+    personal_response["review_items"][0]["evidence"] = "평균 월 예상 순이익 200.5만 원"
+
+    result = write_personalized_report(
+        *personal_inputs,
+        Mock(return_value=json.dumps(personal_response, ensure_ascii=False)),
+    )
+
+    assert result == {"status": "success", "report": personal_response}
+
+
+def test_personal_report_preserves_supplied_percentage(personal_inputs, personal_response):
+    personal_response["review_items"][0]["evidence"] = "입력한 연 금리 5.2%"
+
+    result = write_personalized_report(
+        *personal_inputs,
+        Mock(return_value=json.dumps(personal_response, ensure_ascii=False)),
+    )
+
+    assert result == {"status": "success", "report": personal_response}
+
+
+def test_personal_report_replaces_derived_percentage(
+    personal_inputs, personal_response, caplog
+):
+    personal_response["review_items"][0]["impact"] = "대출 비중이 46.7%입니다."
+
+    with caplog.at_level("WARNING"):
+        result = write_personalized_report(
+            *personal_inputs,
+            Mock(return_value=json.dumps(personal_response, ensure_ascii=False)),
+        )
+
+    assert result["status"] == "success"
+    assert result["report"]["review_items"][0]["impact"] == (
+        "대출 비중이 별도 산출하지 않은 비율입니다."
+    )
+    assert "Personalized report replaced unsupported percentage" in caplog.text
+    assert "46.7%" in caplog.text
+
+
+def test_personal_report_rejects_changed_money_unit(personal_inputs, personal_response):
+    personal_response["review_items"][0]["evidence"] = "입력 대출금 7,000원"
+
+    result = write_personalized_report(
+        *personal_inputs,
+        Mock(return_value=json.dumps(personal_response, ensure_ascii=False)),
+    )
+
+    assert result["status"] == "fallback"
+
+
+def test_personal_report_replaces_internal_field_names(personal_inputs, personal_response):
+    personal_response["review_items"][0]["impact"] = "uncertain_months 기준을 넘었습니다."
+
+    result = write_personalized_report(
+        *personal_inputs,
+        Mock(return_value=json.dumps(personal_response, ensure_ascii=False)),
+    )
+
+    assert result["status"] == "success"
+    assert "uncertain_months" not in str(result["report"])
+    assert "장기 회수 기준을 넘었습니다" in str(result["report"])
+
+
+def test_fallback_report_groups_repeated_contract_flags(personal_inputs):
+    personal_inputs[0]["review_flags"] = [
+        {"issue": "점주 확인 조항: 위약금", "quote": "중도 해지 시 위약금"},
+        {"issue": "점주 확인 조항: 구매 강제", "quote": "지정 업체에서 구매"},
+    ]
+
+    result = write_personalized_report(
+        *personal_inputs,
+        Mock(side_effect=TimeoutError("테스트 오류")),
+    )
+
+    contract_items = [
+        item for item in result["report"]["review_items"] if item["category"] == "계약"
+    ]
+    assert len(contract_items) == 1
+    assert contract_items[0]["factor"] == "계약 전에 어떤 조항을 확인해야 하나요?"
+    assert len(contract_items[0]["questions"]) == 1
+    assert "중도 해지 시 위약금" in contract_items[0]["evidence"]
+    assert "지정 업체에서 구매" in contract_items[0]["evidence"]
 
 
 @pytest.mark.parametrize(
-    "failure", ["broken", "fenced", "missing", "category", "type", "new_number", "risk", "api", "timeout"]
+    "failure", ["broken", "fenced", "new_number", "risk", "api", "timeout"]
 )
 def test_personal_report_fallback_has_same_schema(personal_inputs, personal_response, failure):
     if failure in {"api", "timeout"}:
@@ -153,29 +718,51 @@ def test_personal_report_fallback_has_same_schema(personal_inputs, personal_resp
     assert report["summary"]["headline"] == FALLBACK_REPORT_HEADLINE
     assert "내부 오류" not in str(report)
     assert all(item["factor"].endswith("?") for item in report["review_items"])
-    assert [item["category"] for item in report["review_items"]] == ["투자"] * 3
+    assert [item["category"] for item in report["review_items"]] == ["투자"]
     payback_item = next(item for item in report["review_items"] if "투자금 회수" in item["factor"])
     evidence = payback_item["evidence"]
     assert "경기도" in evidence
-    assert "부채비율 (주의)" in evidence
+    assert "부채비율: 250% · 확인 수준 주의" in evidence
     assert "운영 자금" in payback_item["impact"]
     assert "본사 공통 진단" in payback_item["impact"]
     assert "보수 회수 불가" in evidence
     assert "평균 75.5개월 (60개월 초과)" in evidence
     assert "입력 대출금 7,000만 원, 연 금리 5.2%, 계산된 월 이자 약 30.33만 원" in report["review_items"][0]["evidence"]
-    assert "계산된 총투자금 15,000만 원" in report["review_items"][1]["evidence"]
+    assert "계산된 총투자금 15,000만 원" in evidence
     validated = write_personalized_report(*personal_inputs, Mock(return_value=json.dumps(report)))
     assert validated == {"status": "success", "report": report}
 
 
-def test_personal_report_accepts_zero_and_skips_unrelated_loan(personal_inputs):
+@pytest.mark.parametrize("difference", ["missing", "category", "type"])
+def test_personal_report_normalizes_recoverable_shape_differences(
+    personal_inputs, personal_response, difference
+):
+    if difference == "missing":
+        del personal_response["review_items"][0]["evidence"]
+    elif difference == "category":
+        personal_response["review_items"][0]["category"] = "기타"
+    else:
+        personal_response["review_items"][0]["questions"] = "잘못된 자료형"
+
+    result = write_personalized_report(
+        *personal_inputs,
+        Mock(return_value=json.dumps(personal_response, ensure_ascii=False)),
+    )
+
+    assert result["status"] == "success"
+    assert result["report"]["review_items"]
+    assert result["report"]["review_items"][0]["evidence"]
+
+
+def test_personal_report_accepts_zero_and_skips_unrelated_loan(personal_inputs, monkeypatch):
+    monkeypatch.setattr(llm_client, "USE_MOCK", True)
     personal_inputs[2].update(loan_amount=0, loan_rate=0)
     result = write_personalized_report(*personal_inputs, shared_mock_llm_call)
     assert result["status"] == "mock"
     report = result["report"]
     assert report["summary"]["headline"].startswith("[MOCK]")
     assert all("대출" not in item["factor"] for item in report["review_items"])
-    assert [item["category"] for item in report["review_items"]] == ["투자"] * 2
+    assert [item["category"] for item in report["review_items"]] == ["투자"]
 
 
 def test_personal_report_does_not_call_llm_with_missing_input(personal_inputs):
@@ -472,6 +1059,7 @@ def test_fallback_report_propagates_reason_formatting_exception():
 )
 def test_write_report_with_shared_mock(monkeypatch, user_type, expected_checklist):
     monkeypatch.setenv("USE_MOCK", "true")
+    monkeypatch.setattr(llm_client, "USE_MOCK", True)
     result = write_report(
         signals=[
             {
@@ -549,6 +1137,38 @@ def test_exception_broken_json():
     result = extract_related_party_deals(note_text, mock_llm_call)
 
     assert result == {"status": "parse_error", "items": []}
+
+
+def test_related_party_extraction_limits_result_count():
+    note_text = "가상유통 종속회사 매출 100만원"
+    item = {
+        "related_party": "가상유통",
+        "relationship": "종속회사",
+        "transaction_type": "매출",
+        "amount": "100만원",
+        "quote": note_text,
+    }
+
+    result = extract_related_party_deals(
+        note_text,
+        lambda _prompt: json.dumps({"items": [item] * 9}, ensure_ascii=False),
+    )
+
+    assert result["status"] == "partial_error"
+    assert len(result["items"]) == 8
+    assert result["errors"][-1]["reason"] == "max_items_exceeded"
+
+
+def test_related_party_prompt_requests_bounded_output():
+    captured = {}
+
+    extract_related_party_deals(
+        "특수관계자 거래 없음",
+        lambda prompt: captured.setdefault("prompt", prompt) and '{"items": []}',
+    )
+
+    assert "최대 8건" in captured["prompt"]
+    assert "320자 이내" in captured["prompt"]
 
 
 ALLOWED_TYPES = {
@@ -690,6 +1310,39 @@ def test_t16_nonexistent_quote():
         "items": [],
         "dropped": 1,
     }
+
+
+def test_clause_extraction_keeps_valid_item_when_later_item_is_invalid():
+    clause_text = "중도 해지 시 위약금을 지급한다."
+    valid = {
+        "type": "위약금·손해배상",
+        "quote": clause_text,
+        "reason": "중도 해지 비용이 발생한다.",
+    }
+
+    result = extract_unfavorable_clauses(
+        clause_text,
+        lambda _prompt: json.dumps({"items": [valid, {"type": "기타"}]}, ensure_ascii=False),
+    )
+
+    assert result == {"status": "ok", "items": [valid], "dropped": 1}
+
+
+@pytest.mark.parametrize(
+    ("extractor", "expected"),
+    [
+        (extract_related_party_deals, {"status": "token_limit", "items": []}),
+        (
+            extract_unfavorable_clauses,
+            {"status": "token_limit", "items": [], "dropped": 0},
+        ),
+    ],
+)
+def test_extractors_distinguish_output_token_limit(extractor, expected):
+    def failing_call(_prompt):
+        raise LLMCallError("Claude 응답이 출력 토큰 한도에 도달했습니다.")
+
+    assert extractor("분석할 원문", failing_call) == expected
 
 
 @pytest.mark.parametrize("error_type", [RuntimeError, TimeoutError, LLMCallError])
