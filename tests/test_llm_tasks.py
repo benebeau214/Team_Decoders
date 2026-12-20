@@ -1113,7 +1113,10 @@ def test_normal_valid_deal():
 
     result = extract_related_party_deals(note_text, mock_llm_call)
 
-    assert result == {"status": "ok", "items": [expected_item]}
+    assert result["status"] == "ok"
+    assert len(result["items"]) == 1
+    assert {field: result["items"][0][field] for field in expected_item} == expected_item
+    assert result["items"][0]["amount_period"] == ""
     assert result["items"][0]["quote"] in note_text
 
 def test_boundary_no_deals():

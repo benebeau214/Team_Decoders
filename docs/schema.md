@@ -148,3 +148,46 @@ tables = load_tables_from_uploads(uploaded_files)  # → run_checkup(user_input,
 ### 7-3. 검증용 데이터셋
 
 수동 검증 3개 시나리오에 쓰는 데이터셋은 `sample_data/`에 있습니다. 구성과 확인 방법은 `sample_data/README.md`를 참고하세요.
+
+## 문서 검토 결과 반환 구조 (review_flags)
+
+기존 목록 구조와 `issue`(사용자용 제목), `evidence`(사용자용 근거),
+`quote`(원문 인용, 선택)를 유지한다. 문서 관련 항목에는 다음 구조화 필드를
+추가하며, UI는 `kind`를 우선 사용한다. 기존 테스트용 응답과 재무·계약 현황의
+레거시 플래그는 기존 필드로 처리할 수 있다.
+
+| kind | 추가 필드 | 의미 |
+| --- | --- | --- |
+| `related_party_transaction` | `source`, `related_party`, `relationship`, `transaction_type`, `amount`, `quote` | 감사보고서에서 추출·검증된 거래 정보 |
+| `document_comparison` | `comparison_type`, `field`, `audit_deals`, `disclosure_deal`, `audit_value`, `disclosure_value` | 비교 대상과 비교 결과 |
+| `contract_clause` | `source`, `clause_type`, `explanation`, `quote` | 정보공개서 계약 조항 검토 |
+| `document_notice` | `source`, `status`, `accepted_count`·`rejected_count`(선택) | 추출 실패, 부분 성공, 자료 누락 등 분석 한계 |
+
+`comparison_type`은 `audit_only_party`, `disclosure_only_party`,
+`ambiguous_match`, `not_comparable`, `missing_audit_field`,
+`missing_disclosure_field`, `value_difference` 중 하나다. `field`는
+비교 대상 필드명이며, `audit_deals`는 실제 비교 후보 목록,
+`disclosure_deal`은 정보공개서 행(없으면 null)이다.
+거래 스냅샷에는 거래처·관계·유형·금액·원문과 아래의 선택적 표 근거를 포함한다.
+
+| 필드 | 의미 |
+| --- | --- |
+| `amount_unit` | 확인된 원문 단위(원, 천원 등); 확인되지 않으면 빈 문자열 |
+| `amount_period` | 당기, 전기, 당기말, 전기말 중 원문에서 확인된 기준; 모르면 빈 문자열 |
+| `table_kind` | 기간 중 거래(`transaction`) 또는 잔액(`balance`); 미확인 시 빈 문자열 |
+| `current_amount`, `previous_amount` | 대응하는 금액의 원문 표기; '-'는 원문 그대로이며 0으로 변환하지 않음 |
+| `context_quote`, `row_quote` | 표 제목·단위·열 제목·필요한 행의 원문 발췌(비연속 가능) 및 실제 거래 행 |
+
+`amount`는 지원하는 당기/전기 표에서는 당기 열의 원문 값, 전기 단독 표에서는 전기 열의 원문 값이다.
+다른 표나 일반 문장은 기존 추출값을 보존하되 기간·단위를 추정하지 않는다.
+LLM의 최대 추출 건수는 유지하므로 전체 거래 목록이나 완전한 추출을 보장하지 않는다.
+원문의 열 병합 정보가 유실되어 금액을 안전하게 대응할 수 없는 경우에는 표 근거를 미확인으로 둔다.
+
+`scope_difference`는 같은 거래처이지만 거래 유형이 대응하지 않는 경우로, 금액 불일치로 판정하지 않는다.
+감사보고서 금액의 기준이 검증되더라도 현재 정보공개서 CSV에는 금액의 기준 기간·집계 범위가 별도로 없으므로 직접 금액 비교를 보류한다.
+기존 형식의 mock/저장 데이터는 호환한다.
+
+`source`는 audit / clause / comparison 중 해당 출처이며, status는 내부 상태
+코드다. 사용자 화면에는 issue/evidence 등 사용자용 문장만 표시한다.
+맞춤 보고서 입력에도 기존 사용자용 필드만 전달하여 내부 분류 코드가 근거로
+노출되지 않도록 한다. 자동 비교 결과는 실제 거래 불일치나 위법성을 확정하지 않는다.

@@ -19,6 +19,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from franchise_checkup import ui_state as state_ops
+from franchise_checkup.audit_table import amount_display
 from franchise_checkup.payback import UNCERTAIN_MONTHS
 from franchise_checkup.ui_backend import Backend
 
@@ -455,6 +456,8 @@ def classify_document_flags(flags):
         "특수관계자 거래 추출 결과 없음",
         "특수관계자 거래 추출 부분 실패",
         "특수관계자 거래 추출 확인 필요",
+        "특수관계자 거래 자동 분석 확인 필요",
+        "불리한 계약 조항 자동 분석 확인 필요",
         "특수관계자 거래 추출 실패",
         "감사보고서 주석 원문 없음",
         "감사보고서 주석 자료 누락",
@@ -478,7 +481,14 @@ def classify_document_flags(flags):
         if issue == "특수관계자 거래 항목 추출 오류":
             continue
 
-        if issue.startswith("특수관계자 거래 확인:"):
+        kind = flag.get("kind")
+        if kind == "related_party_transaction":
+            transactions.append(flag)
+        elif kind == "document_notice":
+            notices.append(flag)
+        elif kind in ("document_comparison", "contract_clause"):
+            findings.append(flag)
+        elif issue.startswith("특수관계자 거래 확인:"):
             transactions.append(flag)
 
         elif issue.startswith(status_labels):
@@ -499,7 +509,7 @@ def _document_evidence(entries):
         + ''.join(
             '<div class="fc-evidence-entry">'
             f'<h4>{escape(title)}</h4>'
-            f'<p>{escape(body)}</p></div>'
+            f'<p style="white-space: pre-wrap">{escape(body)}</p></div>'
             for title, body in entries
         )
         + '</div>',
@@ -621,6 +631,10 @@ CLAUSE_QUESTIONS = {
 
 
 def _clause_parts(flag):
+    if flag.get("kind") == "contract_clause":
+        category = flag.get("clause_type")
+        return (category if category in CLAUSE_QUESTIONS else "기타",
+                str(flag.get("explanation") or ""))
     issue = str(flag.get("issue") or "")
     if not issue.startswith("점주 확인 조항:"):
         return None
@@ -693,6 +707,80 @@ def show_contract_clause_group(group, index):
         st.caption("조항의 실제 적용 범위와 적법성은 전체 계약서 및 관련 자료를 통해 별도로 확인해야 합니다.")
 
 
+_COMPARISON_FIELD_LABELS = {
+    "related_party": "거래 상대방",
+    "relationship": "특수관계 유형",
+    "transaction_type": "거래 유형",
+    "amount": "거래 금액",
+}
+
+
+def _structured_comparison_meta(item):
+    code = item.get("comparison_type")
+    field = item.get("field")
+    label = _COMPARISON_FIELD_LABELS.get(field, "거래 정보")
+    titles = {
+        "audit_only_party": "정보공개서에서 확인되지 않은 거래처",
+        "disclosure_only_party": "감사보고서에서 확인되지 않은 거래처",
+        "ambiguous_match": "거래의 비교 대상 및 범위 확인",
+        "scope_difference": "거래 유형·공시 범위 비교 불가",
+        "not_comparable": f"{label} 직접 비교 불가",
+        "missing_audit_field": f"감사보고서 {label} 확인 필요",
+        "missing_disclosure_field": f"정보공개서 {label} 확인 필요",
+        "value_difference": f"공개 문서 간 {label} 표기 차이",
+    }
+    descriptions = {
+        "audit_only_party": "감사보고서에는 나타나지만 제공된 정보공개서 자료에서는 같은 거래처를 확인하지 못했습니다.",
+        "disclosure_only_party": "정보공개서에는 나타나지만 추출된 감사보고서 자료에서는 같은 거래처를 확인하지 못했습니다.",
+        "ambiguous_match": "동일 거래 상대방의 감사보고서 항목이 여러 건이어서 어느 항목이 정보공개서와 대응하는지 확정할 수 없습니다. 서로 다른 유형의 금액을 합산하거나 불일치로 판정하지 않습니다.",
+        "scope_difference": "같은 거래처라도 두 문서의 거래 유형이 서로 달라 동일 거래인지 확정할 수 없습니다. 금액을 직접 대조하지 않습니다.",
+        "not_comparable": "비공개·미기재 또는 단위·기간·집계 범위 미확인으로 직접 비교할 수 없습니다. 실제 불일치를 뜻하지 않습니다.",
+        "missing_audit_field": "감사보고서에서 비교에 필요한 값의 확인이 필요합니다.",
+        "missing_disclosure_field": "정보공개서에서 비교에 필요한 값의 확인이 필요합니다.",
+        "value_difference": "두 문서의 표기 차이가 있습니다. 거래 유형·기간·공시 범위 및 단위를 확인해야 합니다.",
+    }
+    return {
+        "kind": "document_comparison",
+        "group_key": (code, field),
+        "title": titles.get(code, "공개 문서 간 거래 정보 확인"),
+        "description": descriptions.get(code, "두 문서의 관련 내용을 확인해 주세요."),
+        "questions": [
+            "두 문서가 같은 기준 기간과 거래 범위를 설명하고 있나요?",
+            "해당 거래가 가맹점의 공급가격, 물류비, 로열티와 관련되어 있나요?",
+        ],
+    }
+
+
+def _structured_comparison_detail(item):
+    code = item.get("comparison_type")
+    field = item.get("field")
+    audit_deals = item.get("audit_deals") or []
+    disclosed = item.get("disclosure_deal") or {}
+    party = disclosed.get("related_party") or next(
+        (deal.get("related_party") for deal in audit_deals if deal.get("related_party")),
+        "확인 필요",
+    )
+    left, right = item.get("audit_value"), item.get("disclosure_value")
+    if code in {"ambiguous_match", "scope_difference"}:
+        # 여러 후보는 개별 항목으로 표현하고 금액을 더하지 않는다.
+        left = " / ".join(
+            f"{deal.get('transaction_type') or '유형 미기재'}: {amount_display(deal)}"
+            for deal in audit_deals
+        )
+        right = f"{disclosed.get('transaction_type') or '유형 미기재'}: {disclosed.get('amount') or '금액 미기재'}"
+    elif code == "audit_only_party":
+        right = "제공 자료에서 확인되지 않음"
+    elif code == "disclosure_only_party":
+        left = "추출 결과에서 확인되지 않음"
+    return {
+        "party": party,
+        "label": "거래 유형·금액" if code in {"ambiguous_match", "scope_difference"} else _COMPARISON_FIELD_LABELS.get(field, "거래 정보"),
+        "audit": left or "미기재",
+        "disclosure": right or "미기재",
+        "status": _structured_comparison_meta(item)["title"],
+    }
+
+
 def group_document_findings(findings):
     """Group comparison findings by issue type so the UI avoids near-duplicate cards."""
     result = []
@@ -709,8 +797,10 @@ def group_document_findings(findings):
                 clause_groups[category] = {"kind": "contract_clause_group", "category": category, "items": []}
                 result.append(clause_groups[category])
             clause_groups[category]["items"].append(flag)
-        elif "감사보고서" in issue and "정보공개서" in issue:
-            meta = _comparison_group_meta(issue, evidence)
+        elif flag.get("kind") == "document_comparison" or ("감사보고서" in issue and "정보공개서" in issue):
+            meta = (_structured_comparison_meta(flag)
+                    if flag.get("kind") == "document_comparison"
+                    else _comparison_group_meta(issue, evidence))
             key = meta["group_key"]
             if key not in comparison_groups:
                 comparison_groups[key] = {**meta, "items": []}
@@ -723,6 +813,9 @@ def group_document_findings(findings):
 
 def _comparison_detail(item):
     """Read current comparison flags into user-facing structured rows."""
+    if item.get("kind") == "document_comparison":
+        return _structured_comparison_detail(item)
+
     import ast
     import re
 
@@ -824,17 +917,29 @@ def show_document_comparison(group, index):
         if qs:
             questions(list(dict.fromkeys(qs)))
         with st.expander("분석 근거 및 문서 원문"):
-            _document_evidence([
-                (
-                    str(item.get("issue") or "거래 정보 확인"),
-                    "\n".join(
-                        dict.fromkeys(
+            entries = []
+            for item in items:
+                if item.get("kind") == "document_comparison":
+                    # 비교 결과는 표에서 이미 보여 주었으므로 실제 인용만 별도 표시한다.
+                    for deal in item.get("audit_deals") or []:
+                        if deal.get("quote"):
+                            entries.append((
+                                "감사보고서 인용 · " + (deal.get("transaction_type") or "거래 정보"),
+                                deal.get("row_quote") or deal["quote"],
+                            ))
+                            if deal.get("context_quote"):
+                                entries.append(("표 제목 및 열 근거(원문 발췌)", deal["context_quote"]))
+                else:
+                    entries.append((
+                        str(item.get("issue") or "거래 정보 확인"),
+                        "\n".join(dict.fromkeys(
                             str(v) for v in (item.get("evidence"), item.get("quote")) if v
-                        )
-                    ),
-                )
-                for item in items
-            ])
+                        )),
+                    ))
+            if entries:
+                _document_evidence(list(dict.fromkeys(entries)))
+            else:
+                st.caption("이 비교 결과에 연결된 별도 원문 인용은 없습니다.")
 
 
 def show_related_party_transactions(flags):
@@ -848,7 +953,7 @@ def show_related_party_transactions(flags):
     )
 
     plain(
-        "이 표는 공개 문서에서 확인된 본사와 관계회사 간 거래를 먼저 정리한 것입니다. "
+        "이 표는 감사보고서 주석에서 자동 추출한 본사와 관계회사 간 주요 거래 및 잔액입니다. 전체 거래 목록은 아닙니다. "
         "거래가 있다는 사실만으로 재무상 위험이나 불공정 거래를 뜻하지는 않습니다. "
         "다만 이런 거래가 원재료 공급, 필수품목 구매, 물류, 로열티 정산과 연결되면 "
         "가맹점의 비용 부담이나 운영 조건에 영향을 줄 수 있어 내용을 확인해 볼 필요가 있습니다. "
@@ -857,15 +962,21 @@ def show_related_party_transactions(flags):
 
     rows = []
     for flag in flags:
-        issue = str(flag.get("issue") or "")
-        party = issue.partition(":")[2].strip()
-        evidence = str(flag.get("evidence") or "")
-        details, _, _ = evidence.partition("; 원문:")
-        parts = details.split(" · ", 2)
-        if len(parts) == 3:
-            relationship, transaction_type, amount = parts
+        if flag.get("kind") == "related_party_transaction":
+            party = str(flag.get("related_party") or "")
+            relationship = str(flag.get("relationship") or "")
+            transaction_type = str(flag.get("transaction_type") or "")
+            amount = amount_display(flag)
         else:
-            relationship = transaction_type = amount = ""
+            issue = str(flag.get("issue") or "")
+            party = issue.partition(":")[2].strip()
+            evidence = str(flag.get("evidence") or "")
+            details, _, _ = evidence.partition("; 원문:")
+            parts = details.split(" · ", 2)
+            if len(parts) == 3:
+                relationship, transaction_type, amount = parts
+            else:
+                relationship = transaction_type = amount = ""
         amount_text = amount.strip() or "확인 필요"
         if amount_text == "확인 필요":
             amount_text = "-"
@@ -878,7 +989,7 @@ def show_related_party_transactions(flags):
 
     render_report_table(pd.DataFrame(rows))
     st.caption(
-        "추출된 금액은 문서 원문의 표기를 사용합니다. 정확한 금액 단위와 거래 기간은 원문에서 확인해 주세요."
+        "추출된 금액은 문서 원문의 표기를 사용합니다. 금액 단위나 거래 기간이 확인되지 않은 항목은 원문에서 추가 확인해 주세요. 당기말은 해당 기간 말의 잔액입니다."
     )
 
     st.markdown(
@@ -895,11 +1006,17 @@ def show_related_party_transactions(flags):
     with st.expander("거래 분석 근거 및 문서 원문"):
         entries = []
         for flag in flags:
-            party = str(flag.get("issue") or "").partition(":")[2].strip()
-            evidence = str(flag.get("evidence") or "")
-            _, separator, original = evidence.partition("; 원문:")
-            quote = (flag.get("quote") or (original.strip() if separator else evidence) or "자료 확인 필요")
-            entries.append((party or "거래 상대방 확인 필요", str(quote)))
+            if flag.get("kind") == "related_party_transaction":
+                party = str(flag.get("related_party") or "")
+                quote = flag.get("quote") or "원문 인용 없음"
+            else:
+                party = str(flag.get("issue") or "").partition(":")[2].strip()
+                evidence = str(flag.get("evidence") or "")
+                _, separator, original = evidence.partition("; 원문:")
+                quote = (flag.get("quote") or (original.strip() if separator else evidence) or "자료 확인 필요")
+            if flag.get("context_quote"):
+                entries.append((f"{party} · 표 제목 및 열 근거(원문 발췌)", flag["context_quote"]))
+            entries.append((party or "거래 상대방 확인 필요", str(flag.get("row_quote") or quote)))
         _document_evidence(entries)
 
 
@@ -979,7 +1096,9 @@ def show_document_notices(notices):
         issue = str(flag.get("issue") or "")
         evidence = str(flag.get("evidence") or "")
 
-        if issue.startswith("특수관계자 거래 추출 부분 실패"):
+        if flag.get("kind") == "document_notice":
+            messages.append(f"{issue}: {evidence}" if evidence else issue)
+        elif issue.startswith("특수관계자 거래 추출 부분 실패"):
             messages.append(
                 "특수관계자 거래 중 일부 추출 결과의 원문 근거를 확인하지 못했습니다. "
                 + evidence

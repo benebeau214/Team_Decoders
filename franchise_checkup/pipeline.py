@@ -9,6 +9,7 @@ import re
 from typing import Any
 
 import pandas as pd
+from franchise_checkup.audit_table import AUDIT_CONTEXT_FIELDS, amount_display
 from franchise_checkup.data_loader import (
     CSV_NAMES,
     REQUIRED_COLUMNS,
@@ -255,6 +256,7 @@ _EXTRACTION_ERROR_LABELS = {
     "quote_not_in_source": "원문 인용 확인 실패",
     "quote_too_long": "인용 길이 제한 초과",
     "fields_not_in_quote": "인용과 추출값 불일치",
+    "table_cell_mismatch": "표의 행·열과 추출값 불일치",
     "max_items_exceeded": "최대 추출 건수 초과",
 }
 
@@ -272,6 +274,13 @@ def _safe_extraction_error_summary(errors: Any) -> str:
     return ", ".join(f"{label} {count}건" for label, count in counts.items())
 
 
+def _document_notice(issue, evidence, source, status, **details):
+    return {
+        "kind": "document_notice", "issue": issue, "evidence": evidence,
+        "source": source, "status": status, **details,
+    }
+
+
 def _audit_review_flags(
     note_text: Any,
     disc_row: dict[str, Any],
@@ -285,15 +294,25 @@ def _audit_review_flags(
     deals = result.get("items", [])
     if status in {"ok", "partial_error"}:
         if status == "ok" and not deals:
-            flags.append({"issue": "특수관계자 거래 추출 결과 없음", "evidence": "정상적으로 검토된 원문에서 추출된 거래가 없습니다."})
+            flags.append(_document_notice("특수관계자 거래 추출 결과 없음", "자동 추출 결과에 포함된 거래가 없습니다. 실제 거래가 없다는 뜻은 아닙니다.", "audit", "no_items"))
         for deal in deals:
             flags.append({
+                "kind": "related_party_transaction",
+                "source": "audit",
+                "related_party": deal.get("related_party", ""),
+                "relationship": deal.get("relationship", ""),
+                "transaction_type": deal.get("transaction_type", ""),
+                "amount": deal.get("amount", ""),
+                "quote": deal.get("quote", ""),
+                **{field: deal[field] for field in AUDIT_CONTEXT_FIELDS if field in deal},
                 "issue": f"특수관계자 거래 확인: {deal.get('related_party', '거래처 미상')}",
-                "evidence": f"{deal.get('relationship', '')} · {deal.get('transaction_type', '')} · {deal.get('amount', '')}; 원문: {deal.get('quote', '')}",
+                "evidence": f"{deal.get('relationship', '')} · {deal.get('transaction_type', '')} · {amount_display(deal)}; 원문: {deal.get('quote', '')}",
             })
         if status == "partial_error":
             errors = result.get("errors", [])
             flags.append({
+                "kind": "document_notice", "source": "audit", "status": "partial_error",
+                "accepted_count": len(deals), "rejected_count": len(errors),
                 "issue": "특수관계자 거래 추출 부분 실패 — 일부 결과만 확인됨",
                 "evidence": (
                     f"정상 추출 {len(deals)}건, 확인하지 못한 항목 {len(errors)}건. "
@@ -309,16 +328,19 @@ def _audit_review_flags(
                 flags.extend(cross_checker(deals, cross_disc_row))
             except Exception as error:
                 logger.exception("Document cross-check failed")
-                flags.append({"issue": "문서 교차 점검 실패", "evidence": "관련 자료를 확인해 주세요."})
+                flags.append(_document_notice("문서 교차 점검 실패", "관련 자료를 확인해 주세요.", "comparison", "error"))
     elif status == "empty":
-        flags.append({"issue": "감사보고서 주석 원문 없음", "evidence": "특수관계자 거래 추출을 수행하지 않았습니다."})
+        flags.append(_document_notice("감사보고서 주석 원문 없음", "특수관계자 거래 추출을 수행하지 않았습니다.", "audit", "empty"))
     else:
-        flags.append({
-            "issue": "특수관계자 거래 자동 분석 확인 필요",
-            "evidence": _EXTRACTION_STATUS_MESSAGES.get(
-                status, "문서 자동 분석을 완료하지 못했습니다. 원문을 직접 확인해 주세요."
-            ),
-        })
+        evidence = _EXTRACTION_STATUS_MESSAGES.get(
+            status, "문서 자동 분석을 완료하지 못했습니다. 원문을 직접 확인해 주세요."
+        )
+        errors = result.get("errors", [])
+        if isinstance(errors, list) and errors:
+            evidence += " " + _safe_extraction_error_summary(errors)
+        flags.append(_document_notice(
+            "특수관계자 거래 자동 분석 확인 필요", evidence, "audit", status or "error",
+        ))
     return flags
 
 
@@ -329,25 +351,28 @@ def _clause_review_flags(clause_text: Any, extractor, call_llm) -> list[dict[str
     flags: list[dict[str, Any]] = []
     if status == "ok":
         items = result.get("items", [])
-        if not items:
-            flags.append({"issue": "불리한 조항 추출 결과 없음", "evidence": "원문에서 추출된 항목이 없습니다. 문서 전체가 안전하다는 뜻은 아닙니다."})
+        if not items and not result.get("dropped", 0):
+            flags.append(_document_notice("불리한 조항 추출 결과 없음", "원문에서 추출된 항목이 없습니다. 문서 전체가 안전하다는 뜻은 아닙니다.", "clause", "no_items"))
         for item in items:
             flags.append({
+                "kind": "contract_clause", "source": "clause",
+                "clause_type": item.get("type", "기타"),
+                "explanation": item.get("reason", ""),
                 "issue": f"점주 확인 조항: {item.get('type', '유형 미상')} — {item.get('reason', '')}",
                 "evidence": f"원문 인용: {item.get('quote', '')}",
                 "quote": item.get("quote", ""),
             })
         if result.get("dropped", 0):
-            flags.append({"issue": "원문 근거가 확인되지 않아 제외된 추출 결과", "evidence": f"제외 건수: {result['dropped']}"})
+            flags.append(_document_notice("원문 근거가 확인되지 않아 제외된 추출 결과", f"정상 추출 {len(items)}건, 제외 건수: {result['dropped']}건. 전체 원문 검토가 완료된 것으로 볼 수 없습니다.", "clause", "partial_error" if items else "validation_error", accepted_count=len(items), rejected_count=result["dropped"]))
     elif status == "empty":
-        flags.append({"issue": "정보공개서 계약 조항 원문 없음", "evidence": "불리한 조항 추출을 수행하지 않았습니다."})
+        flags.append(_document_notice("정보공개서 계약 조항 원문 없음", "불리한 조항 추출을 수행하지 않았습니다.", "clause", "empty"))
     else:
-        flags.append({
-            "issue": "불리한 계약 조항 자동 분석 확인 필요",
-            "evidence": _EXTRACTION_STATUS_MESSAGES.get(
+        flags.append(_document_notice(
+            "불리한 계약 조항 자동 분석 확인 필요",
+            _EXTRACTION_STATUS_MESSAGES.get(
                 status, "문서 자동 분석을 완료하지 못했습니다. 원문을 직접 확인해 주세요."
-            ),
-        })
+            ), "clause", status or "error",
+        ))
     return flags
 
 
@@ -356,7 +381,7 @@ def _safe_audit_review_flags(note_text, disc_row, extractor, cross_checker, call
         return _audit_review_flags(note_text, disc_row, extractor, cross_checker, call_llm)
     except Exception:
         logger.exception("Related-party extraction failed")
-        return [{"issue": "특수관계자 거래 추출 실패", "evidence": "원문을 확인해 주세요."}]
+        return [_document_notice("특수관계자 거래 추출 실패", "원문을 확인해 주세요.", "audit", "error")]
 
 
 def _safe_clause_review_flags(clause_text, extractor, call_llm):
@@ -364,7 +389,7 @@ def _safe_clause_review_flags(clause_text, extractor, call_llm):
         return _clause_review_flags(clause_text, extractor, call_llm)
     except Exception:
         logger.exception("Unfavorable-clause extraction failed")
-        return [{"issue": "불리한 계약 조항 추출 실패", "evidence": "원문을 확인해 주세요."}]
+        return [_document_notice("불리한 계약 조항 추출 실패", "원문을 확인해 주세요.", "clause", "error")]
 
 
 def _document_review(
@@ -391,20 +416,22 @@ def _document_review(
     audit = _one_row(tables["audit_notes.csv"], brand, year, "감사보고서 주석", warnings)
     clauses = _one_row(tables["disclosure_clauses.csv"], brand, year, "계약 조항", warnings)
     if audit is None:
-        review_flags.append({
-            "issue": "감사보고서 주석 자료 누락",
-            "evidence": f"{year}년 자료가 없어 특수관계자 거래 추출과 교차 확인을 수행하지 못했습니다.",
-        })
+        review_flags.append(_document_notice(
+            "감사보고서 주석 자료 누락",
+            f"{year}년 자료가 없어 특수관계자 거래 추출과 교차 확인을 수행하지 못했습니다.",
+            "audit", "missing",
+        ))
     else:
         review_flags.extend(_safe_audit_review_flags(
             audit.get("note_text"), disc_row, extract_related_party_deals,
             cross_check_documents, call_llm,
         ))
     if clauses is None:
-        review_flags.append({
-            "issue": "정보공개서 계약 조항 자료 누락",
-            "evidence": f"{year}년 자료가 없어 불리한 조항 추출을 수행하지 못했습니다.",
-        })
+        review_flags.append(_document_notice(
+            "정보공개서 계약 조항 자료 누락",
+            f"{year}년 자료가 없어 불리한 조항 추출을 수행하지 못했습니다.",
+            "clause", "missing",
+        ))
     else:
         review_flags.extend(_safe_clause_review_flags(
             clauses.get("clause_text"), extract_unfavorable_clauses, call_llm,
@@ -672,20 +699,22 @@ def run_checkup(
     audit = _one_row(tables["audit_notes.csv"], brand, year, "감사보고서 주석", warnings)
     clauses = _one_row(tables["disclosure_clauses.csv"], brand, year, "계약 조항", warnings)
     if audit is None:
-        review_flags.append({
-            "issue": "감사보고서 주석 자료 누락",
-            "evidence": f"{year}년 자료가 없어 특수관계자 거래 추출과 교차 확인을 수행하지 못했습니다.",
-        })
+        review_flags.append(_document_notice(
+            "감사보고서 주석 자료 누락",
+            f"{year}년 자료가 없어 특수관계자 거래 추출과 교차 확인을 수행하지 못했습니다.",
+            "audit", "missing",
+        ))
     else:
         review_flags.extend(_safe_audit_review_flags(
             audit.get("note_text"), disc_row, extract_related_party_deals,
             cross_check_documents, call_llm,
         ))
     if clauses is None:
-        review_flags.append({
-            "issue": "정보공개서 계약 조항 자료 누락",
-            "evidence": f"{year}년 자료가 없어 불리한 조항 추출을 수행하지 못했습니다.",
-        })
+        review_flags.append(_document_notice(
+            "정보공개서 계약 조항 자료 누락",
+            f"{year}년 자료가 없어 불리한 조항 추출을 수행하지 못했습니다.",
+            "clause", "missing",
+        ))
     else:
         review_flags.extend(_safe_clause_review_flags(
             clauses.get("clause_text"), extract_unfavorable_clauses, call_llm,
