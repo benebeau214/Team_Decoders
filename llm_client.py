@@ -140,10 +140,10 @@ def _real_llm_call(prompt: str) -> str:
     if model == "claude-haiku-5-5":
         model_options["thinking"] = {"type": "disabled"}
         if is_personal_report:
-            from franchise_checkup.llm_tasks import PERSONAL_REPORT_SCHEMA
+            from franchise_checkup.llm_tasks import PERSONAL_REPORT_LLM_SCHEMA
 
             model_options["output_config"] = {
-                "format": {"type": "json_schema", "schema": PERSONAL_REPORT_SCHEMA}
+                "format": {"type": "json_schema", "schema": PERSONAL_REPORT_LLM_SCHEMA}
             }
 
     max_retries = 2

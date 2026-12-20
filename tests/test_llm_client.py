@@ -88,7 +88,11 @@ def test_haiku_json_request_reserves_output_limit_for_text(monkeypatch):
         llm_client._real_llm_call("<personalized_report> example")
 
     assert create_message.call_args.kwargs["thinking"] == {"type": "disabled"}
-    assert create_message.call_args.kwargs["max_tokens"] == 4096
+    assert create_message.call_args.kwargs["max_tokens"] == 8192
+    assert "temperature" not in create_message.call_args.kwargs
     output_format = create_message.call_args.kwargs["output_config"]["format"]
     assert output_format["type"] == "json_schema"
     assert output_format["schema"]["required"] == ["summary", "review_items", "disclaimer"]
+    review_item = output_format["schema"]["properties"]["review_items"]["items"]
+    assert "evidence_ids" in review_item["properties"]
+    assert "evidence" not in review_item["properties"]

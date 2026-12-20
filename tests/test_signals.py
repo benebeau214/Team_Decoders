@@ -273,6 +273,18 @@ def test_cross_check_party_normalization_and_duplicate_audit_records():
     assert len(cross_check_documents([deal, deal], [])) == 1
 
 
+@pytest.mark.parametrize("hidden_value", ["비공개", "미기재", "확인 불가"])
+def test_cross_check_non_public_amount_is_not_reported_as_mismatch(hidden_value):
+    disclosed = {**_deal(), "amount": hidden_value}
+
+    issues = cross_check_documents([_deal()], disclosed)
+
+    amount_issue = next(item for item in issues if "금액" in item["issue"])
+    assert "직접 비교할 수 없습니다" in amount_issue["issue"]
+    assert "실제 불일치로 판정하지 않습니다" in amount_issue["evidence"]
+    assert "다릅니다" not in amount_issue["issue"]
+
+
 @pytest.mark.parametrize("disclosure", [[None], [{"amount": None}]])
 def test_cross_check_invalid_disclosure_list_rows_raise(disclosure):
     with pytest.raises(TypeError):

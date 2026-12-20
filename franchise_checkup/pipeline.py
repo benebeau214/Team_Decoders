@@ -242,6 +242,36 @@ def _regional_rows(table: pd.DataFrame, brand: str, year: int) -> pd.DataFrame:
     return rows
 
 
+_EXTRACTION_STATUS_MESSAGES = {
+    "token_limit": "문서가 길어 자동 추출 결과를 완료하지 못했습니다. 원문을 직접 확인해 주세요.",
+    "llm_error": "문서 자동 분석 연결을 완료하지 못했습니다. 원문을 직접 확인해 주세요.",
+    "parse_error": "문서 자동 분석 응답을 처리하지 못했습니다. 원문을 직접 확인해 주세요.",
+    "validation_error": "자동 추출 결과의 근거를 원문에서 확인하지 못했습니다. 원문을 직접 확인해 주세요.",
+}
+
+_EXTRACTION_ERROR_LABELS = {
+    "invalid_fields": "필수 형식 오류",
+    "missing_required_fields": "필수 정보 누락",
+    "quote_not_in_source": "원문 인용 확인 실패",
+    "quote_too_long": "인용 길이 제한 초과",
+    "fields_not_in_quote": "인용과 추출값 불일치",
+    "max_items_exceeded": "최대 추출 건수 초과",
+}
+
+
+def _safe_extraction_error_summary(errors: Any) -> str:
+    """개발자용 오류 객체를 사용자에게 노출하지 않고 유형별 건수만 요약한다."""
+    counts: dict[str, int] = {}
+    if isinstance(errors, list):
+        for error in errors:
+            reason = error.get("reason") if isinstance(error, dict) else None
+            label = _EXTRACTION_ERROR_LABELS.get(reason, "기타 검증 오류")
+            counts[label] = counts.get(label, 0) + 1
+    if not counts:
+        return "일부 항목의 원문 근거를 확인하지 못했습니다."
+    return ", ".join(f"{label} {count}건" for label, count in counts.items())
+
+
 def _audit_review_flags(
     note_text: Any,
     disc_row: dict[str, Any],
@@ -265,10 +295,11 @@ def _audit_review_flags(
             errors = result.get("errors", [])
             flags.append({
                 "issue": "특수관계자 거래 추출 부분 실패 — 일부 결과만 확인됨",
-                "evidence": f"정상 추출 {len(deals)}건, 오류 {len(errors)}건. 전체 원문 검토가 완료된 것으로 볼 수 없습니다.",
+                "evidence": (
+                    f"정상 추출 {len(deals)}건, 확인하지 못한 항목 {len(errors)}건. "
+                    f"{_safe_extraction_error_summary(errors)} 전체 원문 검토가 완료된 것으로 볼 수 없습니다."
+                ),
             })
-            for extraction_error in errors:
-                flags.append({"issue": "특수관계자 거래 항목 추출 오류", "evidence": str(extraction_error)})
         if status == "ok" or deals:
             cross_disc_row = dict(disc_row)
             for field in ("related_party", "relationship", "transaction_type", "amount"):
@@ -282,7 +313,12 @@ def _audit_review_flags(
     elif status == "empty":
         flags.append({"issue": "감사보고서 주석 원문 없음", "evidence": "특수관계자 거래 추출을 수행하지 않았습니다."})
     else:
-        flags.append({"issue": f"특수관계자 거래 추출 확인 필요 ({status})", "evidence": str(result.get("errors", "LLM 응답 또는 검증에 실패했습니다."))})
+        flags.append({
+            "issue": "특수관계자 거래 자동 분석 확인 필요",
+            "evidence": _EXTRACTION_STATUS_MESSAGES.get(
+                status, "문서 자동 분석을 완료하지 못했습니다. 원문을 직접 확인해 주세요."
+            ),
+        })
     return flags
 
 
@@ -306,7 +342,12 @@ def _clause_review_flags(clause_text: Any, extractor, call_llm) -> list[dict[str
     elif status == "empty":
         flags.append({"issue": "정보공개서 계약 조항 원문 없음", "evidence": "불리한 조항 추출을 수행하지 않았습니다."})
     else:
-        flags.append({"issue": f"불리한 조항 추출 확인 필요 ({status})", "evidence": str(result.get("errors", "LLM 응답 또는 검증에 실패했습니다."))})
+        flags.append({
+            "issue": "불리한 계약 조항 자동 분석 확인 필요",
+            "evidence": _EXTRACTION_STATUS_MESSAGES.get(
+                status, "문서 자동 분석을 완료하지 못했습니다. 원문을 직접 확인해 주세요."
+            ),
+        })
     return flags
 
 

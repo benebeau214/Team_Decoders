@@ -380,6 +380,21 @@ def _normalized(value: str) -> str:
     return " ".join(value.split()).casefold()
 
 
+_NOT_COMPARABLE_VALUES = {
+    "비공개",
+    "미기재",
+    "공개되지 않음",
+    "자료 없음",
+    "확인 불가",
+    "해당 없음",
+    "-",
+}
+
+
+def _is_not_comparable(value: str) -> bool:
+    return _normalized(value) in _NOT_COMPARABLE_VALUES
+
+
 def _normalized_amount(value: str):
     compact = re.sub(r"\s+", "", value)
     match = re.fullmatch(r"([+-]?(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)(?:\.[0-9]+)?)(원|만원|백만원|억원)", compact)
@@ -472,6 +487,16 @@ def _cross_check_document_row(
             if not _normalized(audited_value):
                 issues.append({"issue": f"감사보고서의 {label} 값이 누락되었습니다.",
                                "evidence": _describe_deal(deal)})
+                continue
+            if _is_not_comparable(disclosed_value) or _is_not_comparable(audited_value):
+                issues.append({
+                    "issue": f"{disclosure_party!r} 거래의 {label}은 두 문서에서 직접 비교할 수 없습니다.",
+                    "evidence": (
+                        f"감사보고서: {field}={audited_value!r}; "
+                        f"정보공개서: {field}={disclosed_value!r}. "
+                        "비공개·미기재 값은 실제 불일치로 판정하지 않습니다."
+                    ),
+                })
                 continue
             normalize = _normalized_amount if field == "amount" else _normalized
             if normalize(audited_value) == normalize(disclosed_value):
