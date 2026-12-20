@@ -79,6 +79,29 @@ def test_rerun_same_combination_reuses(state, calls):
     assert calls == {"diagnosis": 1, "simulation": 1, "report": 1, "prepare": 1}
 
 
+def test_report_cache_reuses_previous_condition_after_switching(state, calls):
+    _, simulate, _ = prepare(state, calls)
+    generated = []
+
+    def report(diagnosis, simulation, user_input):
+        generated.append(user_input["loan_rate"])
+        data = report_data()
+        data["review_items"][0]["factor"] = f"금리 {user_input['loan_rate']}% 조건"
+        return {"status": "success", "report": data}
+
+    u.ensure_simulation(state, conditions(loan_rate=5.0), simulate)
+    u.request_report(state, report)
+    first_report = deepcopy(state["report_result"])
+    u.ensure_simulation(state, conditions(loan_rate=7.0), simulate)
+    u.request_report(state, report)
+    u.ensure_simulation(state, conditions(loan_rate=5.0), simulate)
+    u.request_report(state, report)
+
+    assert generated == [5.0, 7.0]
+    assert state["report_result"] == first_report
+    assert state["report_result"]["review_items"][0]["factor"] == "금리 5.0% 조건"
+
+
 def test_brand_change_discards_previous_combination(state, calls):
     diagnose, simulate, report = prepare(state, calls)
     u.ensure_simulation(state, conditions(), simulate)
@@ -302,6 +325,15 @@ def test_current_report_schema_keeps_headline_risks_and_whole_evidence():
     assert u.valid_report(data)
     assert u.report_summary_parts(report_data()) == ("해설", [])
     assert u.report_evidence_lines(report_data()["review_items"][0]) == ["근거"]
+
+
+def test_report_toc_title_shortens_only_display_copy():
+    factor = "본사 부채비율이 개인 대출 부담과 결합될 때 본사 재무 건전성은 충분한가요?"
+    shortened = u.report_toc_title(factor, limit=24)
+    assert shortened.endswith("…")
+    assert len(shortened) <= 25
+    assert factor == "본사 부채비율이 개인 대출 부담과 결합될 때 본사 재무 건전성은 충분한가요?"
+    assert u.report_toc_title("계약 종료 조건") == "계약 종료 조건"
 
 
 @pytest.mark.parametrize("field,value", [("summary", {"headline":"설명", "common_risks":"문자열"}),

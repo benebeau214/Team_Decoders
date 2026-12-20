@@ -1361,7 +1361,10 @@ def show_report(backend: Backend, available: dict) -> None:
     st.markdown(f'<div class="fc-report-summary"><h2>나의 투자 조건, 무엇을 확인해야 할까요?</h2><div class="fc-stat-strip">{stats_html}</div><h3>핵심 확인 사항</h3><p class="fc-text">{escape(headline)}</p>{risks_html}</div>', unsafe_allow_html=True)
     items = report["review_items"]
     if items:
-        report_toc("나의 주요 검토 사항", [(f"personal-item-{i}", f"{i+1:02}", item["factor"]) for i,item in enumerate(items)])
+        report_toc("나의 주요 검토 사항", [
+            (f"personal-item-{i}", f"{i+1:02}", state_ops.report_toc_title(item["factor"]))
+            for i, item in enumerate(items)
+        ])
     else:
         st.info("반환된 개별 검토 사항이 없습니다. 투자 안전성을 의미하지 않습니다.")
     for i, item in enumerate(items):

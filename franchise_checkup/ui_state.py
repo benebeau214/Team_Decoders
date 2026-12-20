@@ -2,11 +2,14 @@
 from __future__ import annotations
 
 import logging
+from copy import deepcopy
 from collections.abc import Callable, MutableMapping
 from typing import Any
 
 logger = logging.getLogger(__name__)
 INPUT_FIELDS = ("brand", "region", "deposit", "key_money", "loan_amount", "loan_rate", "user_type")
+REPORT_CACHE_VERSION = 4
+REPORT_TOC_TITLE_LIMIT = 38
 DEFAULTS = {
     "tables": None, "load_error": None, "current_view": "explore",
     "benchmark_tables": None, "investment_view": "simulation", "simulation_errors": None,
@@ -15,6 +18,7 @@ DEFAULTS = {
     "diagnosis_error": None, "user_input": None, "simulation_key": None,
     "simulation_result": None, "simulation_error": None, "report_key": None,
     "report_result": None, "report_status": None, "report_error": None,
+    "report_cache": None,
 }
 
 
@@ -22,6 +26,8 @@ def initialize(state: MutableMapping) -> None:
     for key, value in DEFAULTS.items():
         if key not in state:
             state[key] = value
+    if not isinstance(state.get("report_cache"), dict):
+        state["report_cache"] = {}
 
 
 def clear_report(state: MutableMapping) -> None:
@@ -197,6 +203,19 @@ def report_evidence_lines(item: dict) -> list[str]:
     return [evidence] if isinstance(evidence, str) else evidence
 
 
+def report_toc_title(factor: str, limit: int = REPORT_TOC_TITLE_LIMIT) -> str:
+    """본문 소제목은 보존하고 목차에 표시할 때만 짧게 줄인다."""
+    title = " ".join(str(factor).split())
+    if len(title) <= limit:
+        return title
+    prefix = title[:limit].rstrip()
+    if " " in prefix:
+        candidate = prefix.rsplit(" ", 1)[0].rstrip(" ,·:-")
+        if len(candidate) >= limit // 2:
+            prefix = candidate
+    return prefix.rstrip(" ,·:-") + "…"
+
+
 def request_report(state: MutableMapping, generate: Callable) -> None:
     """Call only from a native button event. Never call on ordinary rerun."""
     if state["brand_diagnosis"] is None or state["simulation_result"] is None:
@@ -206,12 +225,23 @@ def request_report(state: MutableMapping, generate: Callable) -> None:
         return
     clear_report(state)
     state["report_key"] = key
+    cache = state.setdefault("report_cache", {})
+    cache_key = (REPORT_CACHE_VERSION, key)
+    cached = cache.get(cache_key)
+    if (isinstance(cached, dict)
+            and cached.get("status") in ("success", "mock")
+            and valid_report(cached.get("report"))):
+        state["report_result"] = deepcopy(cached["report"])
+        state["report_status"] = cached["status"]
+        return
     try:
         envelope = generate(state["brand_diagnosis"], state["simulation_result"], state["user_input"])
         if not isinstance(envelope, dict) or envelope.get("status") not in ("success", "fallback", "mock") or not valid_report(envelope.get("report")):
             raise ValueError("보고서 반환 계약 불일치")
         state["report_result"] = envelope["report"]
         state["report_status"] = envelope["status"]
+        if envelope["status"] in ("success", "mock"):
+            cache[cache_key] = deepcopy(envelope)
         if envelope["status"] == "fallback":
             state["report_error"] = "AI 생성에 실패하여 규칙 기반 대체 보고서를 표시합니다. 다시 시도할 수 있습니다."
     except Exception:
