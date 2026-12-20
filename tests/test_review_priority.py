@@ -12,7 +12,12 @@ from franchise_checkup.data_loader import (
     load_default_tables,
     load_reference_tables,
 )
-from franchise_checkup.pipeline import PipelineError, run_brand_diagnosis
+from franchise_checkup.pipeline import (
+    PipelineError,
+    _prioritize_review_flags,
+    _review_flag_priority,
+    run_brand_diagnosis,
+)
 from franchise_checkup.signals import calc_financial_ratios, judge_review_priority
 
 
@@ -315,3 +320,66 @@ def test_real_data_mapping_year_mismatch_applies_2024_benchmark(real_tables, ref
     assert result["benchmark"]["reference_year"] == 2024
     assert result["benchmark"]["industry_code"] == industry_code
     assert any("일치하지 않습니다" in warning for warning in result["warnings"])
+
+
+# ── 문서 확인 항목 우선순위 (이슈 #92) ──────
+
+@pytest.mark.parametrize("issue,expected", [
+    ("점주 확인 조항: 위약금·손해배상 — 중도 해지 시 위약금", 1),
+    ("점주 확인 조항: 계약 해지·갱신 — 갱신 거절 사유", 1),
+    ("점주 확인 조항: 필수품목·구매 강제 — 지정 업체 구매", 1),
+    ("'가맹본부' 거래의 거래 금액 값이 감사보고서 주석과 정보공개서에서 다릅니다.", 1),
+    ("정보공개서의 거래처가 감사보고서 주석의 거래처와 일치하지 않습니다.", 1),
+    ("점주 확인 조항: 광고·판촉비 분담 — 분담 비율", 2),
+    ("점주 확인 조항: 영업지역 — 출점 기준", 2),
+    ("특수관계자 거래 확인: 가맹본부", 2),
+    ("'가맹본부' 거래의 거래 금액은 두 문서에서 직접 비교할 수 없습니다.", 2),
+    ("계약 종료율 확인", 2),
+    ("기준연도 최신성 확인", 3),
+    ("업종 기준자료 확인", 3),
+    ("감사보고서 주석 자료 누락", 3),
+    ("불리한 조항 추출 결과 없음", 3),
+    ("특수관계자 거래 추출 부분 실패 — 일부 결과만 확인됨", 3),
+    ("원문 근거가 확인되지 않아 제외된 추출 결과", 3),
+])
+def test_review_flag_priority_rules(issue, expected):
+    assert _review_flag_priority({"issue": issue}) == expected
+
+
+def test_prioritize_review_flags_puts_urgent_first_and_keeps_order_within_rank():
+    flags = [
+        {"issue": "기준연도 최신성 확인", "evidence": "a"},
+        {"issue": "계약 종료율 확인", "evidence": "b"},
+        {"issue": "점주 확인 조항: 영업지역 — 출점 기준", "evidence": "c"},
+        {"issue": "점주 확인 조항: 위약금·손해배상 — 위약금", "evidence": "d"},
+        {"issue": "점주 확인 조항: 위약금·손해배상 — 손해배상", "evidence": "e"},
+    ]
+    result = _prioritize_review_flags(flags)
+    assert [flag["evidence"] for flag in result] == ["d", "e", "b", "c", "a"]
+    assert [flag["priority_label"] for flag in result] == [
+        "우선 확인", "우선 확인", "확인 권장", "확인 권장", "참고",
+    ]
+    assert flags[0] == {"issue": "기준연도 최신성 확인", "evidence": "a"}  # 원본은 바꾸지 않음
+
+
+class ClauseLLM(CountingLLM):
+    """계약 조항 추출에만 불리한 조항 2건을 돌려준다."""
+
+    def __call__(self, prompt):
+        self.calls += 1
+        if "조항 원문" in prompt:
+            return json.dumps({"items": [
+                {"type": "광고·판촉비 분담", "quote": "조항 원문", "reason": "분담 비율 확인"},
+                {"type": "위약금·손해배상", "quote": "조항 원문", "reason": "위약금 확인"},
+            ]}, ensure_ascii=False)
+        return json.dumps({"items": []}, ensure_ascii=False)
+
+
+def test_run_brand_diagnosis_review_flags_are_sorted_by_priority(references):
+    result = run_brand_diagnosis(_tables(), references, BRAND, ClauseLLM())
+    flags = result["review_flags"]
+    priorities = [flag["priority"] for flag in flags]
+    assert priorities == sorted(priorities)
+    assert all(flag["priority_label"] in {"우선 확인", "확인 권장", "참고"} for flag in flags)
+    urgent = [flag["issue"] for flag in flags if flag["priority"] == 1]
+    assert urgent and all("위약금·손해배상" in issue for issue in urgent)
