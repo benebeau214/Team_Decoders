@@ -169,23 +169,36 @@ def test_transaction_overview_omits_repeated_questions_but_keeps_source(monkeypa
     assert "중복 거래별 질문" not in html
     assert "거래별 본사 확인 질문" not in html
     assert "거래가 공급가격과 관련될 수 있습니다." in html
-    assert deal["row_quote"] in html
-    assert "배당수취" in html
+    assert "fc-evidence-table" in html
+    assert "".join(f"<td>{app.escape(cell.strip())}</td>" for cell in deal["row_quote"].split("|")) in html
+    assert "당기=해당 회계기간" not in html
+    assert "거래 용어 알아보기" not in html
 
 
-def test_document_reading_order_preserves_groups_and_links(monkeypatch):
-    comparison = {"kind": "document_comparison", "title": "거래 범위 확인"}
-    contract = {"kind": "contract_clause_group", "category": "광고·판촉비 분담"}
-    other = {"issue": "추가 자료 확인"}
-    groups = app.order_document_findings([comparison, other, contract])
-    assert groups == [contract, comparison, other]
+def test_document_reading_order_preserves_groups():
+    comparison = {"kind": "document_comparison", "title": "거래 금액 표기 차이",
+                  "items": [{"priority": 1, "priority_label": "우선 확인"}]}
+    contract = {"kind": "contract_clause_group", "category": "광고·판촉비 분담",
+                "items": [{"priority": 2, "priority_label": "확인 권장"}]}
+    other = {"issue": "추가 자료 확인", "priority": 3, "priority_label": "참고"}
+    urgent = {"kind": "contract_clause_group", "category": "위약금·손해배상",
+              "items": [{"priority": 2}, {"priority": 1, "priority_label": "우선 확인"}]}
+    legacy = {"issue": "이전 분석 결과"}
+    groups = app.order_document_findings([comparison, other, legacy, contract, urgent])
+    assert groups == [comparison, urgent, contract, other, legacy]
+    assert not app._priority_badge(legacy)
+
+
+def test_document_heading_displays_backend_priority(monkeypatch):
     rendered = []
     monkeypatch.setattr(app.st, "markdown", lambda html, **_: rendered.append(html))
-    app.show_document_priority(groups)
-    html = rendered[0]
-    assert 'href="#finding-1">광고·판촉비 분담' in html
-    assert 'href="#finding-2">거래 범위 확인' in html
-    assert "위험 등급" in html
+    for priority, label in [(1, "우선 확인"), (2, "확인 권장"), (3, "참고")]:
+        app._finding_heading(priority, "문서 확인", "확인 대상",
+                             {"priority": priority, "priority_label": label})
+        assert f'fc-priority-{priority}">{label}' in rendered[-1]
+        assert f'id="finding-{priority}"' in rendered[-1]
+    app._finding_heading(4, "문서 확인", "이전 결과", {})
+    assert "fc-priority-badge" not in rendered[-1]
 
 
 def test_all_clause_questions_share_one_box_after_their_source_quotes(monkeypatch):
@@ -208,3 +221,82 @@ def test_all_clause_questions_share_one_box_after_their_source_quotes(monkeypatc
     assert html.index("두 번째 원문") < html.index("fc-question-box")
     assert html.count("공통 질문?") == 1
     assert "첫 번째 질문?" in html and "두 번째 질문?" in html
+
+
+def test_comparison_questions_group_shared_context_and_keep_each_question():
+    flag = cross_check_documents(gongcha_deals(), read_gongcha("franchise_disclosure.csv"))[0]
+    groups = app._comparison_question_groups([flag])
+    assert len(groups) == 1
+    heading, questions = groups[0]
+    assert "Gongcha Global Limited" in heading and "로열티" in heading
+    assert len(questions) == len(flag["questions"])
+    assert all("Gongcha Global Limited" not in q for q in questions)
+    assert any("어떤 계정" in q for q in questions)
+    assert any("공급가격" in q for q in questions)
+    assert any("로열티" in q for q in questions)
+    assert flag["questions"][0].startswith("Gongcha Global Limited")
+
+
+def test_missing_party_group_does_not_repeat_shared_explanation(monkeypatch):
+    deals = list(table_records(read_gongcha("audit_notes.csv")["note_text"]))
+    chosen = []
+    for party in ("Gongcha Japan Co., Ltd.", "Gongcha International Co., Ltd."):
+        deal = next(d for d in deals if d["related_party"] == party)
+        chosen.append({**deal, "amount": deal["current_amount"], "quote": deal["row_quote"]})
+    flags = cross_check_documents(chosen, read_gongcha("franchise_disclosure.csv"))
+    group = next(g for g in app.group_document_findings(flags)
+                 if g.get("group_key") == ("audit_only_party", "related_party"))
+    rendered = []
+    monkeypatch.setattr(app.st, "container", lambda **_: nullcontext())
+    monkeypatch.setattr(app.st, "expander", lambda *_: nullcontext())
+    monkeypatch.setattr(app.st, "markdown", lambda html, **_: rendered.append(html))
+    monkeypatch.setattr(app.st, "caption", lambda value: rendered.append(value))
+    app.show_document_comparison(group, 1)
+    html = "\n".join(rendered)
+    assert html.count("실제 거래가 없다는 뜻은 아닙니다") == 1
+    assert html.index("fc-comparison-impact") < html.index("fc-comparison-table") < html.index("fc-comparison-questions")
+    table = next(block for block in rendered if "fc-comparison-table" in block)
+    assert "Gongcha Japan Co., Ltd." in table
+    assert "Gongcha International Co., Ltd." in table
+    assert "확인 사항</th>" not in table
+    questions = next(block for block in rendered if "fc-comparison-questions" in block)
+    assert questions.count("Gongcha Japan Co., Ltd.") == 1
+    assert questions.count("Gongcha International Co., Ltd.") == 1
+    evidence = next(block for block in rendered if "fc-evidence-list" in block)
+    assert evidence.count("fc-evidence-table") == 2
+    assert "<td></td><td>Gongcha International Co., Ltd.</td><td>배당수취</td><td>3,326,442</td><td>972,348</td>" in evidence
+
+
+def test_verified_evidence_table_preserves_columns_and_continuation():
+    body = next(body for title, body in app._audit_evidence_entries(gongcha_deals())
+                if "기간 중 거래" in title)
+    html = app._evidence_table_html(body)
+    assert html and "단위: 천원" in html
+    assert '<th scope="col">당기</th><th scope="col">전기</th>' in html
+    assert "<td></td><td></td><td>매입 등</td><td>30,941,674</td><td>43,621,338</td>" in html
+    assert "빈칸으로 표시" in html
+
+
+def test_unverified_evidence_is_not_guessed_and_is_escaped(monkeypatch):
+    body = "(단위: 천원)\n회사명 | 당기 | 전기\n매출 | 매입 | 이자수익\nA | 100 | 200 | 300 <script>"
+    assert app._evidence_table_html(body) is None
+    rendered = []
+    monkeypatch.setattr(app.st, "markdown", lambda html, **_: rendered.append(html))
+    app._document_evidence([("원문", body)])
+    assert app.escape(body) in rendered[0]
+    assert "<script>" not in rendered[0]
+
+
+def test_isolated_short_evidence_row_requires_matching_structured_metadata():
+    deal = next(d for d in table_records(read_gongcha("audit_notes.csv")["note_text"])
+                if d["related_party"] == "Gongcha International Co., Ltd."
+                and d["transaction_type"] == "배당수취")
+    _, body = app._audit_evidence_entries([deal])[0]
+    assert app._evidence_table_html(body) is None
+    html = app._evidence_table_html(body, [deal])
+    assert html and "fc-evidence-table" in html
+    assert "<td></td><td>Gongcha International Co., Ltd.</td><td>배당수취</td><td>3,326,442</td><td>972,348</td>" in html
+    assert "빈칸으로 표시" in html
+    assert app._evidence_table_html(body, [{**deal, "current_amount": "999"}]) is None
+    assert app._evidence_table_html(body, [{**deal, "related_party": "다른 회사"}]) is None
+    assert app._evidence_table_html(body, [{**deal, "context_quote": ""}]) is None

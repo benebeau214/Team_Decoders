@@ -90,10 +90,11 @@ def test_not_applicable_is_not_missing_data():
 
 def test_structured_report_rendering(monkeypatch):
     monkeypatch.setenv("UI_PREVIEW", "true")
+    factor = "총투자금 중 자기자본과 대출금의 비중에 따라 장기 회수 기간과 상환 부담을 어떻게 확인해야 할까요?"
     def report(self, *args):
         return {"status": "mock", "report": {"summary": {"headline": "개인별 요약", "common_risks": ["공통 확인 사항"]},
-                "review_items": [{"category": "투자", "factor": "대출 상환 부담", "impact": "상환 일정을 확인하세요.",
-                                  "evidence": "문자열 근거 전체", "questions": ["상환 기간은?"]}],
+                "review_items": [{"category": "투자", "factor": factor, "impact": "상환 일정을 확인하세요.",
+                                  "evidence": "문자열 근거 전체\n\n거래 금액: 10 천원 (당기) / 5 천원 (전기); 원문: <거래> | 10 | 5", "questions": ["상환 기간은?"]}],
                 "disclaimer": "법률·투자 자문이 아닙니다."}}
     monkeypatch.setattr(Backend, "report", report)
     at = AppTest.from_file(str(Path(app.__file__)), default_timeout=30).run()
@@ -106,7 +107,11 @@ def test_structured_report_rendering(monkeypatch):
     rendered = "\n".join(x.value for x in at.markdown)
     assert "개인별 요약" in rendered and "공통 확인 사항" in rendered
     assert "<li>문자열 근거 전체</li>" in rendered
+    assert '<li>거래 금액: 10 천원 (당기) / 5 천원 (전기)' in rendered
+    assert '<span class="fc-personal-evidence-quote">원문: &lt;거래&gt; | 10 | 5</span></li>' in rendered
     assert '<span class="fc-personal-category">투자</span>' in rendered
+    assert f'<a href="#personal-item-0"><span>01</span><b>{factor}</b><span>↓</span></a>' in rendered
+    assert f"<h2>{factor}</h2>" in rendered
 
 
 def test_source_year_and_financial_comparison_precision():
@@ -184,3 +189,78 @@ def test_retry_document_analysis_from_diagnosis_page(monkeypatch):
     assert not at.exception
     assert calls == ["데모 카페", "데모 카페"]
     assert not any(button.key == "ui_retry_document_analysis" for button in at.button)
+
+
+def test_document_glossary_precedes_sorted_cards_without_shortcuts(monkeypatch):
+    monkeypatch.setenv("UI_PREVIEW", "true")
+    original = Backend.diagnosis
+
+    def diagnose(self, tables, brand):
+        result = original(self, tables, brand)
+        result["review_flags"] = [
+            {"kind": "contract_clause", "clause_type": "광고·판촉비 분담",
+             "issue": "점주 확인 조항: 광고·판촉비 분담", "explanation": "검토할 조항",
+             "priority": 2, "priority_label": "확인 권장", "quote": "광고 비용 분담"},
+            {"kind": "contract_clause", "clause_type": "계약 해지·갱신",
+             "issue": "점주 확인 조항: 계약 해지·갱신", "explanation": "먼저 검토할 조항",
+             "priority": 1, "priority_label": "우선 확인", "quote": "계약 해지 조건"},
+            {"kind": "related_party_transaction", "related_party": "테스트 거래처",
+             "relationship": "지배기업", "transaction_type": "매출", "amount": "100",
+             "evidence": "매출 100", "priority": 2, "priority_label": "확인 권장"},
+        ]
+        return result
+
+    monkeypatch.setattr(Backend, "diagnosis", diagnose)
+    at = AppTest.from_file(str(Path(app.__file__)), default_timeout=30).run()
+    at.button(key="ui_brand_" + hashlib.sha256("데모 카페".encode()).hexdigest()[:20]).click().run()
+    assert not at.exception
+    rendered = "\n".join(m.value for m in at.markdown)
+    assert 'fc-document-priority' not in rendered
+    assert 'href="#finding-' not in rendered
+    assert rendered.index("당기 / 전기") < rendered.index('id="finding-1"')
+    assert '<span class="fc-finding-index">3.1</span> 계약 해지·갱신' in rendered
+    assert '<span class="fc-finding-index">3.2</span> 광고·판촉비 분담' in rendered
+    assert [exp.label for exp in at.expander].count("문서·거래 용어 알아보기") == 1
+    assert not any(exp.label == "거래 용어 알아보기" for exp in at.expander)
+    assert rendered.count("당기 / 전기") == 1
+
+
+def test_simulation_chart_distinguishes_long_term_and_unrecoverable(monkeypatch):
+    from contextlib import nullcontext
+    import pandas as pd
+
+    charts, captions, rendered, messages = [], [], [], []
+    monkeypatch.setattr(app.st, "container", lambda **_: nullcontext())
+    monkeypatch.setattr(app.st, "markdown", lambda text, **_: rendered.append(text))
+    monkeypatch.setattr(app.st, "caption", lambda text: captions.append(text))
+    monkeypatch.setattr(app.st, "altair_chart", lambda chart, **_: charts.append(chart))
+    monkeypatch.setattr(app.st, "info", lambda text: messages.append(text))
+
+    # The rounded display may be 60.0 even though the original period was
+    # just over 60 months. The chart must use the supplied backend status.
+    frame = pd.DataFrame([
+        {"scenario": "보수", "monthly_net_profit": 66.3, "payback_months": 245.8, "status": "long_term"},
+        {"scenario": "평균", "monthly_net_profit": 100, "payback_months": 60.0, "status": "long_term"},
+        {"scenario": "낙관", "monthly_net_profit": 200, "payback_months": 54.6, "status": "recoverable"},
+        {"scenario": "손실", "monthly_net_profit": -1, "payback_months": float("nan"), "status": "unrecoverable"},
+    ])
+    app.show_simulation({"payback_df": frame})
+    assert len(charts) == 1
+    data = charts[0].data
+    assert data["시나리오"].tolist() == ["보수", "평균", "낙관"]
+    assert data["회수 기간"].tolist() == [245.8, 60.0, 54.6]
+    assert data["회수 판단"].tolist() == [
+        app.STATUS_LABELS["long_term"], app.STATUS_LABELS["long_term"], app.STATUS_LABELS["recoverable"]
+    ]
+    color = charts[0].to_dict()["layer"][0]["encoding"]["color"]
+    assert color["condition"]["test"]["equal"] == app.STATUS_LABELS["long_term"]
+    assert color["condition"]["value"] == "#a07840"
+    assert color["value"] == "#315c88"
+    assert any("60개월 초과" in caption and "0 이하" in caption for caption in captions)
+    assert any("회수 불가" in value for value in rendered)
+    assert not messages
+
+    charts.clear()
+    app.show_simulation({"payback_df": frame[frame["status"] == "unrecoverable"]})
+    assert not charts
+    assert messages and "표시 가능한 회수 기간이 없습니다" in messages[-1]

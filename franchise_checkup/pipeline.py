@@ -448,7 +448,7 @@ def _document_review(
 # 3 참고: 기준연도·기준자료 안내, 문서 누락·자동 분석 상태 안내
 REVIEW_FLAG_PRIORITY_LABELS = {1: "우선 확인", 2: "확인 권장", 3: "참고"}
 _URGENT_CLAUSE_TYPES = ("위약금·손해배상", "계약 해지·갱신", "필수품목·구매 강제")
-_DOCUMENT_MISMATCH_MARKERS = ("다릅니다", "일치하지 않습니다", "확인되지 않습니다")
+_DOCUMENT_MISMATCH_MARKERS = ("다릅니다", "일치하지 않습니다")
 _REFERENCE_FLAG_MARKERS = (
     "기준연도 최신성 확인", "업종 기준자료 확인", "자료 누락", "원문 없음",
     "추출 결과 없음", "추출 실패", "추출 부분 실패", "자동 분석 확인 필요",
@@ -458,12 +458,27 @@ _REFERENCE_FLAG_MARKERS = (
 
 def _review_flag_priority(flag: dict[str, Any]) -> int:
     """문서 확인 항목 하나의 확인 순서(1~3)를 정한다."""
+    # Prefer structured results; missing or differently scoped disclosure
+    # is not evidence of a discrepancy between comparable values.
+    kind = flag.get("kind")
+    if kind == "contract_clause":
+        return 1 if flag.get("clause_type") in _URGENT_CLAUSE_TYPES else 2
+    if kind == "document_comparison":
+        return 1 if flag.get("comparison_type") == "value_difference" else 2
+    if kind == "document_notice":
+        return 3
+    if kind == "related_party_transaction":
+        return 2
+
+    # Compatibility with older unstructured results.
     issue = str(flag.get("issue") or "")
     if issue.startswith("점주 확인 조항:"):
         clause_type = issue.removeprefix("점주 확인 조항:").split("—", 1)[0].strip()
         return 1 if clause_type in _URGENT_CLAUSE_TYPES else 2
     if any(marker in issue for marker in _REFERENCE_FLAG_MARKERS):
         return 3
+    if "직접 비교할 수 없습니다" in issue or "확인되지 않습니다" in issue:
+        return 2
     if any(marker in issue for marker in _DOCUMENT_MISMATCH_MARKERS):
         return 1
     return 2

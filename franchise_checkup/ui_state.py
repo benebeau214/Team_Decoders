@@ -8,8 +8,7 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 INPUT_FIELDS = ("brand", "region", "deposit", "key_money", "loan_amount", "loan_rate", "user_type")
-REPORT_CACHE_VERSION = 4
-REPORT_TOC_TITLE_LIMIT = 38
+REPORT_CACHE_VERSION = 5
 DEFAULTS = {
     "tables": None, "load_error": None, "current_view": "explore",
     "benchmark_tables": None, "investment_view": "simulation", "simulation_errors": None,
@@ -243,21 +242,16 @@ def report_summary_parts(report: dict) -> tuple[str, list[str]]:
 
 
 def report_evidence_lines(item: dict) -> list[str]:
+    """Show explicit evidence paragraphs separately, preserving slashes in source data."""
     evidence = item["evidence"]
-    return [evidence] if isinstance(evidence, str) else evidence
+    if isinstance(evidence, str):
+        return [part.strip() for part in evidence.split("\n\n") if part.strip()]
+    return evidence
 
 
-def report_toc_title(factor: str, limit: int = REPORT_TOC_TITLE_LIMIT) -> str:
-    """본문 소제목은 보존하고 목차에 표시할 때만 짧게 줄인다."""
-    title = " ".join(str(factor).split())
-    if len(title) <= limit:
-        return title
-    prefix = title[:limit].rstrip()
-    if " " in prefix:
-        candidate = prefix.rsplit(" ", 1)[0].rstrip(" ,·:-")
-        if len(candidate) >= limit // 2:
-            prefix = candidate
-    return prefix.rstrip(" ,·:-") + "…"
+def report_toc_title(factor: str) -> str:
+    """Keep the complete question in the table of contents; normalize whitespace only."""
+    return " ".join(str(factor).split())
 
 
 def request_report(state: MutableMapping, generate: Callable) -> None:

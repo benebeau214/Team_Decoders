@@ -208,7 +208,7 @@ def _preview_diagnosis(brand: str) -> dict:
                 {"item": "영업이익률", "value": -3.0, "level": "높음", "reason": "[MOCK] 영업손실 발생", "benchmark": benchmark(3.04 if brand != "데모 피자" else 3.30, 1.8 if brand != "데모 피자" else 0.7)},
                 {"item": "자본잠식", "value": "정상", "level": "낮음", "reason": "[MOCK] 자본잠식 미발생 예시입니다."},
                 {"item": "계약 해지율", "value": 12.0, "level": "판정 불가", "reason": "별도 판정 기준 미확정 예시입니다."},
-            ], "review_flags": [{"issue": "필수품목 구매 조건", "evidence": "[MOCK] 원문과 확인 내용을 표시하는 예시입니다.", "quote": "가상 계약 문구"}],
+            ], "review_flags": [{"issue": "필수품목 구매 조건", "evidence": "[MOCK] 원문과 확인 내용을 표시하는 예시입니다.", "quote": "가상 계약 문구", "priority": 1, "priority_label": "우선 확인"}],
             "freshness": [], "warnings": [] if mapped else ["[MOCK] 비교 업종 자료 확인 필요"], "disc_row": {"startup_cost": 15000.0, "avg_annual_sales": 36000.0, "stores_begin": 100, "contract_terminated": 4, "contract_ended": 8}}
 
 

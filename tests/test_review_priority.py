@@ -346,6 +346,35 @@ def test_review_flag_priority_rules(issue, expected):
     assert _review_flag_priority({"issue": issue}) == expected
 
 
+@pytest.mark.parametrize("comparison_type,expected", [
+    ("value_difference", 1),
+    ("audit_only_party", 2),
+    ("disclosure_only_party", 2),
+    ("scope_difference", 2),
+    ("ambiguous_match", 2),
+    ("not_comparable", 2),
+    ("missing_audit_field", 2),
+    ("missing_disclosure_field", 2),
+])
+def test_structured_comparison_priority_uses_comparison_type(comparison_type, expected):
+    # The structured comparison status takes precedence over human-readable text.
+    assert _review_flag_priority({
+        "kind": "document_comparison", "comparison_type": comparison_type,
+        "issue": "거래 정보가 다릅니다.",
+    }) == expected
+
+
+@pytest.mark.parametrize("flag,expected", [
+    ({"kind": "contract_clause", "clause_type": "필수품목·구매 강제"}, 1),
+    ({"kind": "contract_clause", "clause_type": "광고·판촉비 분담"}, 2),
+    ({"kind": "document_notice", "issue": "거래 정보가 다릅니다."}, 3),
+    ({"kind": "related_party_transaction", "issue": "거래 정보가 다릅니다."}, 2),
+    ({"issue": "감사보고서 거래처가 정보공개서에서 확인되지 않습니다."}, 2),
+])
+def test_other_structured_priorities_and_legacy_missing_party(flag, expected):
+    assert _review_flag_priority(flag) == expected
+
+
 def test_prioritize_review_flags_puts_urgent_first_and_keeps_order_within_rank():
     flags = [
         {"issue": "기준연도 최신성 확인", "evidence": "a"},

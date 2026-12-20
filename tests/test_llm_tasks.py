@@ -252,10 +252,9 @@ def test_personal_report_materializes_ids_returned_under_evidence_alias(
     item = result["report"]["review_items"][0]
     assert result["status"] == "success"
     assert not any(fact_id in item["evidence"] for fact_id in captured["facts"])
-    assert all(
-        captured["facts"][fact_id] in item["evidence"]
-        for fact_id in list(captured["facts"])[:2]
-    )
+    assert item["evidence"].split("\n\n") == [
+        captured["facts"][fact_id] for fact_id in list(captured["facts"])[:2]
+    ]
 
 
 def test_personal_report_preserves_all_titles_without_category_grouping(

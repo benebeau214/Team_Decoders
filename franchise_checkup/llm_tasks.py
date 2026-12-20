@@ -486,7 +486,7 @@ def _normalize_report_sections(report: dict) -> dict:
             "category": category,
             "factor": _FIXED_FACTOR_TITLES[category],
             "impact": " ".join(_unique_text([item["impact"] for item in items])),
-            "evidence": " / ".join(_unique_text([item["evidence"] for item in items])),
+            "evidence": "\n\n".join(_unique_text([item["evidence"] for item in items])),
             "questions": _unique_text([
                 question
                 for item in items
@@ -702,14 +702,14 @@ def _remove_internal_process_items(report: dict) -> dict:
 
 
 def _materialize_evidence(report: dict, facts: dict[str, str]) -> dict:
-    """LLM이 선택한 근거 ID를 기존 UI용 evidence 문자열로 변환한다."""
+    """근거 ID를 기존 문자열 계약을 유지하며 독립 문단으로 복원한다."""
     review_items = []
     for item in report["review_items"]:
         evidence_ids = item["evidence_ids"][:3]
         unknown = [fact_id for fact_id in evidence_ids if fact_id not in facts]
         if unknown:
             raise _ReportFormatError("Report selected an unknown evidence ID")
-        evidence = " / ".join(_unique_text([facts[fact_id] for fact_id in evidence_ids]))
+        evidence = "\n\n".join(_unique_text([facts[fact_id] for fact_id in evidence_ids]))
         review_items.append({
             key: value
             for key, value in item.items()
@@ -1039,7 +1039,7 @@ def _rule_based_personal_report(data: dict, headline: str) -> dict:
             else "회수 가능 시나리오를 검토할 때 운영 자금 계획과 함께 "
             "본사 공통 진단의 검토 사항이 출점 후 지원이나 계약 조건에 영향을 주는지 확인하세요."
         )
-        payback_evidence += " / 본사 공통 진단: " + ", ".join(data["common_risks"])
+        payback_evidence += "\n\n본사 공통 진단: " + ", ".join(data["common_risks"])
     review_items.append({
         "category": "투자",
         "factor": "내 조건에서 투자금 회수를 어떻게 준비하나요?",

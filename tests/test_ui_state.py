@@ -337,13 +337,18 @@ def test_current_report_schema_keeps_headline_risks_and_whole_evidence():
     assert u.report_evidence_lines(report_data()["review_items"][0]) == ["근거"]
 
 
-def test_report_toc_title_shortens_only_display_copy():
+def test_report_evidence_lines_preserves_source_slashes_and_separates_paragraphs():
+    evidence = "금액: 10 (당기) / 5 (전기)\n\n원문: A | B / C"
+    assert u.report_evidence_lines({"evidence": evidence}) == [
+        "금액: 10 (당기) / 5 (전기)", "원문: A | B / C",
+    ]
+    assert u.report_evidence_lines({"evidence": "기존 / 원문"}) == ["기존 / 원문"]
+
+
+def test_report_toc_title_preserves_full_question():
     factor = "본사 부채비율이 개인 대출 부담과 결합될 때 본사 재무 건전성은 충분한가요?"
-    shortened = u.report_toc_title(factor, limit=24)
-    assert shortened.endswith("…")
-    assert len(shortened) <= 25
-    assert factor == "본사 부채비율이 개인 대출 부담과 결합될 때 본사 재무 건전성은 충분한가요?"
-    assert u.report_toc_title("계약 종료 조건") == "계약 종료 조건"
+    assert u.report_toc_title(factor) == factor
+    assert u.report_toc_title("계약  종료\n조건") == "계약 종료 조건"
 
 
 @pytest.mark.parametrize("field,value", [("summary", {"headline":"설명", "common_risks":"문자열"}),
