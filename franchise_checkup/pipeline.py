@@ -259,6 +259,7 @@ _EXTRACTION_ERROR_LABELS = {
     "fields_not_in_quote": "인용과 추출값 불일치",
     "table_cell_mismatch": "표의 행·열과 추출값 불일치",
     "max_items_exceeded": "최대 추출 건수 초과",
+    "supplemental_extraction_failed": "추가 거래 자동 분석 실패",
 }
 
 

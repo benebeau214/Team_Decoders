@@ -308,6 +308,7 @@ _FIXED_FACTOR_TITLES = {
 }
 EXTRACTION_MAX_ITEMS = 8
 EXTRACTION_MAX_QUOTE_CHARS = 320
+CLAUSE_MAX_QUOTE_CHARS = 480
 
 
 def _report_json_object(properties: dict) -> dict:
@@ -1478,9 +1479,82 @@ _ITEM_FIELDS = (
 )
 
 
+def _verified_audit_deals(note_text: str) -> list[dict]:
+    """Use only explicit, supported source-table rows; never infer missing cells."""
+    unique = {}
+    for row in table_records(note_text):
+        if not row["related_party"] or not row["transaction_type"] or not row["amount_unit"]:
+            continue
+        if not row["amount_period"] or not row["row_quote"] or len(row["row_quote"]) > EXTRACTION_MAX_QUOTE_CHARS:
+            continue
+        if all(row[field] in {"", "-"} for field in ("current_amount", "previous_amount")):
+            continue
+        amount = (row["previous_amount"] if row["amount_period"].startswith("전기")
+                  else row["current_amount"])
+        deal = {**row, "amount": amount, "quote": row["row_quote"]}
+        key = tuple(deal[field] for field in (*_ITEM_FIELDS, *AUDIT_CONTEXT_FIELDS))
+        unique.setdefault(key, deal)
+    # Current-period flows first, then balances, then prior-only rows. Use
+    # source order within transaction types; do not compare amounts across different units.
+    def priority(deal):
+        current = (not deal["amount_period"].startswith("전기")
+                   and deal["current_amount"] not in {"", "-"})
+        return (not current, deal["table_kind"] != "transaction")
+    ordered = sorted(unique.values(), key=priority)
+    # Represent different transaction types before repeating the same type
+    # within a priority tier; retain source order within each type.
+    result = []
+    for tier in dict.fromkeys(map(priority, ordered)):
+        groups = {}
+        for deal in ordered:
+            if priority(deal) == tier:
+                groups.setdefault(deal["transaction_type"], []).append(deal)
+        for index in range(max(map(len, groups.values()))):
+            result.extend(group[index] for group in groups.values() if index < len(group))
+    return result
+
+
 def extract_related_party_deals(
     note_text: str,
     llm_call: Callable[[str], str],
+) -> dict[str, object]:
+    """Prefer verified source tables; supplement unsupported layouts with LLM."""
+    if not isinstance(note_text, str) or not note_text.strip():
+        return {"status": "empty", "items": []}
+    verified = _verified_audit_deals(note_text)
+    if not verified:
+        return _extract_related_party_deals_llm(note_text, llm_call)
+    selected = verified[:EXTRACTION_MAX_ITEMS]
+    if len(selected) == EXTRACTION_MAX_ITEMS:
+        # The overview is explicitly a selection of major transactions, not
+        # an exhaustive review. No model call is needed for these source rows.
+        return {"status": "ok", "items": selected}
+    # For mixed or partly supported layouts, preserve the known rows even if
+    # the remaining free-text/unsupported-table analysis fails.
+    supplemental = _extract_related_party_deals_llm(note_text, llm_call, known=selected)
+    errors = list(supplemental.get("errors", []))
+    if supplemental["status"] not in {"ok", "partial_error", "validation_error"}:
+        errors.append({"reason": "supplemental_extraction_failed"})
+    def identity(d):
+        return (d["related_party"], d["transaction_type"],
+                d.get("row_quote") or d["quote"], d.get("amount_period", ""))
+    seen = {identity(d) for d in selected}
+    for deal in supplemental.get("items", []):
+        key = identity(deal)
+        if key not in seen:
+            selected.append(deal)
+            seen.add(key)
+        if len(selected) >= EXTRACTION_MAX_ITEMS:
+            break
+    if errors:
+        return {"status": "partial_error", "items": selected, "errors": errors}
+    return {"status": "ok", "items": selected}
+
+
+def _extract_related_party_deals_llm(
+    note_text: str,
+    llm_call: Callable[[str], str],
+    *, known: list[dict] | None = None,
 ) -> dict[str, object]:
     """감사보고서 주석에서 특수관계자 거래를 추출한다.
 
@@ -1504,6 +1578,13 @@ def extract_related_party_deals(
         return {"status": "empty", "items": []}
 
     field_list = "\n".join(f'- "{field}"' for field in _ITEM_FIELDS)
+    known_rows = "\n".join(f"{d['related_party']} | {d['transaction_type']} | {d['quote']}" for d in (known or []))
+    limit = EXTRACTION_MAX_ITEMS - len(known or [])
+    supplemental_instruction = (
+        "다음 거래는 프로그램이 이미 원문 표에서 확인했습니다. 중복 반환하지 말고 나머지 거래만 추출하세요.\n"
+        "<verified_rows>\n" + escape(known_rows, quote=False) + "\n</verified_rows>\n"
+        if known_rows else ""
+    )
     prompt = f"""당신은 감사보고서 주석을 분석하는 도우미입니다.
 아래 원문에서 특수관계자 거래 정보를 찾아 JSON으로만 답하세요.
 
@@ -1520,7 +1601,9 @@ quote에는 거래를 뒷받침하는 원문을 글자 그대로 인용하세요
 표의 관계가 별도 위치에 있으면 relationship은 빈 문자열로 두세요.
 당기와 전기를 구분하고 당기 금액을 우선 선택하세요. 채권·채무 잔액과 기간 중 거래액은 구분하세요.
 related_party와 transaction_type을 확인할 수 없는 항목은 반환하지 마세요.
-중요도가 높은 거래를 최대 {EXTRACTION_MAX_ITEMS}건만 반환하세요.
+기간 중 당기 거래를 먼저, 기말 잔액을 다음으로, 전기만 있는 거래를 마지막으로 선정하세요.
+같은 기준이면 원문에 나타나는 순서를 따르고 동일 거래를 반복하지 마세요.
+{supplemental_instruction}최대 {limit}건만 반환하세요.
 quote는 거래 행 전체 또는 문장의 {EXTRACTION_MAX_QUOTE_CHARS}자 이내 연속 원문으로 작성하세요. 표 제목이나 단위가 멀리 있으면 quote에 억지로 포함하지 마세요.
 출력 형식: {{"items": [{{"related_party": "...", "relationship": "...", "transaction_type": "...", "amount": "...", "quote": "..."}}]}}
 특수관계자 거래가 없으면 {{"items": []}}를 반환하세요.
@@ -1556,7 +1639,7 @@ quote는 거래 행 전체 또는 문장의 {EXTRACTION_MAX_QUOTE_CHARS}자 이�
     errors = []
     candidates = parsed_response["items"]
     records = list(table_records(note_text))
-    for index, candidate in enumerate(candidates[:EXTRACTION_MAX_ITEMS]):
+    for index, candidate in enumerate(candidates[:limit]):
         if not isinstance(candidate, dict) or any(
             not isinstance(candidate.get(field), str) for field in _ITEM_FIELDS
         ):
@@ -1600,11 +1683,11 @@ quote는 거래 행 전체 또는 문장의 {EXTRACTION_MAX_QUOTE_CHARS}자 이�
 
         items.append({**item, **{field: "" for field in AUDIT_CONTEXT_FIELDS}})
 
-    if len(candidates) > EXTRACTION_MAX_ITEMS:
+    if len(candidates) > limit:
         errors.append({
-            "index": EXTRACTION_MAX_ITEMS,
+            "index": limit,
             "reason": "max_items_exceeded",
-            "count": len(candidates) - EXTRACTION_MAX_ITEMS,
+            "count": len(candidates) - limit,
         })
 
     if errors:
@@ -1627,6 +1710,78 @@ _CLAUSE_TYPES = (
 )
 
 
+def _resolve_clause_quote(source: str, quote: str) -> str | None:
+    """Recover one contiguous source span, tolerating PDF whitespace only."""
+    quote = quote.strip()
+    if not quote:
+        return None
+    if quote in source:
+        return quote
+
+    positions = [index for index, char in enumerate(source) if not char.isspace()]
+    compact_source = "".join(source[index] for index in positions)
+    compact_quote = re.sub(r"\s+", "", quote)
+    start = compact_source.find(compact_quote)
+    if start < 0:
+        return None
+    # Do not guess which original passage to use on ambiguous matches.
+    if compact_source.find(compact_quote, start + 1) >= 0:
+        return None
+    restored = source[positions[start]:positions[start + len(compact_quote) - 1] + 1]
+    # Removing whitespace must not merge/split numeric or Latin-word tokens.
+    # E.g. two table cells "12 34" must not become the amount "1234".
+    for pattern in (r"[A-Za-z0-9]+", r"[-+]?\d+(?:[,.]\d+)*"):
+        if re.findall(pattern, restored) != re.findall(pattern, quote):
+            return None
+    return restored
+
+
+def _clause_reason_supported(quote: str, reason: str) -> bool:
+    """Reject specific unsupported assertions; this is not full semantic entailment."""
+    q = re.sub(r"\s+", "", quote)
+    r = re.sub(r"\s+", "", reason)
+    for term in ("위약금", "위약벌"):
+        if term in r and term not in q:
+            return False
+    if "손해배상" in r and not re.search(r"손해(?:를|에대한|액을)?배상", q):
+        return False
+    # An obligation violation in a quotation does not establish liability
+    # without violation/fault. Require an explicit exception in the evidence.
+    # Require a direct grammatical link; "위반 시 유예기간 없이" is
+    # not a claim that the violation itself is absent.
+    absence = (
+        r"(?:위반|불법행위|귀책사유)(?:이|가|을|를|도|은|는|여부와|여부에)?"
+        r"(?:전혀)?(?:없어도|없더라도|없이|없을때|하지않아도|하지않더라도|관계없이|불문)"
+    )
+    if re.search(absence, r) and not re.search(absence, q):
+        return False
+    return True
+
+
+def _clause_payment_reason(quote: str, reason: str) -> str | None:
+    """Salvage a verified payment obligation, not an unsupported legal label."""
+    q = re.sub(r"\s+", "", quote)
+    r = re.sub(r"\s+", "", reason)
+    if not any(term in r for term in ("위약금", "위약벌", "손해배상")):
+        return None
+    if not re.search(r"위반|이행하지않|미이행", q):
+        return None
+    if not re.search(r"(?:\d[\d,]*(?:원|만원)|[₩\\]\d[\d,]*)", q):
+        return None
+    if not re.search(r"(?:지급|납부|부담)(?:해야|하여야|한다|합니다)", q):
+        return None
+    return "인용된 조건 위반 또는 의무 미이행에 따른 금액 지급 의무가 있어 적용 사유와 산정 기준을 확인할 필요가 있습니다."
+
+
+def _clause_category(quote: str, category: str) -> str:
+    """Do not classify sales-price restrictions as mandatory purchases."""
+    q = re.sub(r"\s+", "", quote)
+    if category == "필수품목·구매 강제" and re.search(r"판매가격|판매가|소비자가격", q):
+        if not re.search(r"구매|구입|매입|공급처|구매처|필수품목|지정업체", q):
+            return "기타"
+    return category if category in _CLAUSE_TYPES else "기타"
+
+
 def extract_unfavorable_clauses(
     clause_text: str,
     llm_call: Callable[[str], str],
@@ -1641,28 +1796,38 @@ def extract_unfavorable_clauses(
         {"status": str, "items": list[dict], "dropped": int}
         status는 "ok", "empty", "llm_error", "parse_error" 중 하나.
         items의 각 항목은 {"type": str, "quote": str, "reason": str, "questions": list[str]}이고,
-        quote는 원문에 실제로 있는 문장이다. dropped는 인용이 원문에 없어
-        제외한 개수이며 status가 "ok"여도 0이 아닐 수 있다.
+        quote는 원문에 실제로 있는 문장이다. dropped는 형식·인용·설명 근거 등의
+        검증에서 제외한 개수이며 status가 "ok"여도 0이 아닐 수 있다.
     """
     if not isinstance(clause_text, str) or not clause_text.strip():
         return {"status": "empty", "items": [], "dropped": 0}
 
     type_list = "\n".join(f"- {clause_type}" for clause_type in _CLAUSE_TYPES)
     prompt = f"""당신은 가맹사업 정보공개서의 계약 조항을 검토하는 분석 도우미입니다.
-아래 원문에서 가맹점주에게 불리할 수 있는 조항을 찾아 JSON으로만 답하세요.
+아래 원문에서 가맹점주에게 불리할 수 있거나 계약 전에 확인할 중요한 조항을 찾아 JSON으로만 답하세요.
 
 유형은 다음 6개 중 하나만 사용하세요.
 {type_list}
+판매가격 제한만 있는 조항은 필수품목·구매 강제가 아닌 기타로 분류하세요.
 
 각 항목은 다음 형식이어야 합니다.
 {{"type": "유형", "quote": "원문에서 그대로 복사한 인용", "reason": "불리할 수 있는 이유를 설명하는 한 문장", "questions": [{{"basis": "인용문에 포함된 짧은 정확한 표현", "question": "basis를 그대로 포함하는 본사 확인 질문?"}}]}}
 
 출력 형식: {{"items": [항목, ...]}}
-불리한 조항이 없으면 {{"items": []}}를 반환하세요.
-quote는 아래 원문에 실제로 존재하는 부분을 글자 그대로 인용하세요.
-중요도가 높은 조항을 최대 {EXTRACTION_MAX_ITEMS}건만 반환하세요.
-quote는 조항의 의미와 금액 단위를 확인할 수 있는 {EXTRACTION_MAX_QUOTE_CHARS}자 이내의 가장 짧은 연속 원문으로 작성하세요.
-reason은 한 문장으로 간결하게 작성하세요. 실제 적용 여부를 단정하지 말고 조항에 근거한 가능성을 설명하세요.
+확인할 조항이 없으면 {{"items": []}}를 반환하세요.
+원문 전체에서 여섯 유형을 폭넓게 검토하고, 중요한 서로 다른 조항을 최대 {EXTRACTION_MAX_ITEMS}건 반환하세요.
+같은 유형이라도 적용 조건이나 부담이 다른 조항은 별개 항목으로 선정하세요. 실제로 없는 유형을 억지로 채우지는 마세요. 서로 독립적인 의무나 제한은 한 항목에 묶지 말고 각각의 실질적 근거와 함께 별도 항목으로 선정하세요.
+quote는 원문에 실제 존재하는 {CLAUSE_MAX_QUOTE_CHARS}자 이내의 연속 원문으로 작성하세요. 짧게 만드는 것보다 근거의 충분성을 우선하세요.
+조항 제목, 표 제목, 사유 목록의 도입부만 인용하지 말고 실제 의무·제한·비용 또는 해지·갱신 등의 적용 요건이 담긴 구절을 인용하세요.
+완결된 문장이나 문단 형태의 원문을 우선 인용하세요.
+표는 행과 열의 대응 관계가 명확하고 실질적인 분석 근거가 되는 경우에만 필요한 부분을 인용하세요.
+텍스트 추출 과정에서 행·열의 구조가 유실된 표는 인용하거나 재구성하지 말고, 그 표의 내용을 추정하여 설명하지 마세요. 같은 내용이 문장으로 확인된다면 그 문장만 근거로 설명하세요.
+reason은 한 문장으로 간결하되 구체적으로 작성하세요. quote만 읽어도 reason을 뒷받침할 수 있어야 합니다.
+수치·기간·귀책사유·예외 등 결론에 영향을 주는 조건은 인용과 설명 모두에 빠뜨리지 마세요.
+일반적인 확인 필요성보다 해당 브랜드에서 실제로 확인되는 조건과 점주에게 미칠 영향을 우선 설명하세요. 다른 조항의 내용이나 금액을 추정하지 마세요.
+인용 한도 내에서 설명을 뒷받침할 실질적인 근거를 확보할 수 없다면 해당 항목을 선정하지 마세요.
+점주의 권리를 보호하는 조항을 불리하다고 뒤집어 설명하지 마세요. 조항 번호만으로 설명하지 말고 확인할 조건을 쉽게 풀어 쓰세요.
+원문에 금액 지급 의무만 있고 위약금 등 명칭이 확인되지 않으면 금전 부담으로 표현하세요. 실제 적용 여부나 위법성을 단정하지 마세요.
 questions는 각 항목에 최대 2개, 각 질문은 150자 이내로 작성하세요.
 basis는 quote에 있는 2~100자의 구체적인 표현을 그대로 복사하고 question에도 그 표현을 그대로 포함하세요.
 적용 조건, 산정 기준, 예외, 비용 부담 등을 실제 인용 내용에 맞춰 질문하세요.
@@ -1696,13 +1861,21 @@ basis는 quote에 있는 2~100자의 구체적인 표현을 그대로 복사하�
         return {"status": "parse_error", "items": [], "dropped": 0}
 
     items = []
-    # dropped는 원문에 없는 인용으로 제외한 항목 수만 센다.
     dropped = 0
+    restored_count = 0
+    neutralized_count = 0
+    rejection_counts: dict[str, int] = {}
+
+    def reject(code: str, count: int = 1) -> None:
+        nonlocal dropped
+        dropped += count
+        rejection_counts[code] = rejection_counts.get(code, 0) + count
+
     candidates = parsed_response["items"]
     for candidate in candidates[:EXTRACTION_MAX_ITEMS]:
         # 한 항목의 형식 오류가 앞서 검증한 정상 항목을 폐기하지 않도록 제외한다.
         if not isinstance(candidate, dict):
-            dropped += 1
+            reject("invalid_fields")
             continue
 
         quote = candidate.get("quote")
@@ -1714,28 +1887,54 @@ basis는 quote에 있는 2~100자의 구체적인 표현을 그대로 복사하�
             or not isinstance(reason, str)
             or not reason.strip()
         ):
-            dropped += 1
+            reject("invalid_fields")
             continue
 
-        # 형식은 유효하지만 인용이 원문에 없으면 해당 항목만 제외한다.
-        if quote not in clause_text or len(quote) > EXTRACTION_MAX_QUOTE_CHARS:
-            dropped += 1
+        # Restore only a continuous source excerpt, never a paraphrase.
+        original_quote = quote
+        quote = _resolve_clause_quote(clause_text, quote)
+        if quote is None:
+            reject("quote_not_in_source")
+            continue
+        if len(quote) > CLAUSE_MAX_QUOTE_CHARS:
+            reject("quote_too_long")
+            continue
+        proposed_questions = candidate.get("questions")
+        if not _clause_reason_supported(quote, reason):
+            neutral_reason = _clause_payment_reason(quote, reason)
+            if neutral_reason is None:
+                reject("reason_not_supported")
+                continue
+            reason = neutral_reason
+            proposed_questions = None
+            neutralized_count += 1
+
+        clause_type = _clause_category(quote, candidate.get("type"))
+        if any(item["quote"] == quote and item["type"] == clause_type for item in items):
             continue
 
-        clause_type = candidate.get("type")
-        if clause_type not in _CLAUSE_TYPES:
-            clause_type = "기타"
-
+        if quote != original_quote:
+            restored_count += 1
         items.append(
             {
                 "type": clause_type,
                 "quote": quote,
                 "reason": reason,
-                "questions": grounded_clause_questions(quote, candidate.get("questions")),
+                "questions": grounded_clause_questions(quote, proposed_questions),
             }
         )
 
-    dropped += max(0, len(candidates) - EXTRACTION_MAX_ITEMS)
+    if len(candidates) > EXTRACTION_MAX_ITEMS:
+        reject("max_items_exceeded", len(candidates) - EXTRACTION_MAX_ITEMS)
+    items.sort(key=lambda item: (clause_text.find(item["quote"]), item["type"]))
 
-    # 원문에 없는 인용으로 모든 항목이 제외되어도 status는 ok이며 dropped로 구분한다.
+    # Log only counts and fixed reason codes, not source text or LLM output.
+    # Keep the public result schema and existing notice behavior unchanged.
+    if dropped or neutralized_count:
+        _logger.warning(
+            "Clause extraction: candidates=%d accepted=%d restored=%d dropped=%d reasons=%s neutralized=%d",
+            len(candidates), len(items), restored_count, dropped, rejection_counts, neutralized_count,
+        )
+    elif restored_count:
+        _logger.info("Clause extraction: accepted=%d restored=%d", len(items), restored_count)
     return {"status": "ok", "items": items, "dropped": dropped}
