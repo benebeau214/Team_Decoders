@@ -18,7 +18,7 @@ DEFAULTS = {
     "diagnosis_error": None, "user_input": None, "simulation_key": None,
     "simulation_result": None, "simulation_error": None, "report_key": None,
     "report_result": None, "report_status": None, "report_error": None,
-    "report_cache": None,
+    "report_cache": None, "diagnosis_cache": None,
 }
 
 
@@ -26,8 +26,9 @@ def initialize(state: MutableMapping) -> None:
     for key, value in DEFAULTS.items():
         if key not in state:
             state[key] = value
-    if not isinstance(state.get("report_cache"), dict):
-        state["report_cache"] = {}
+    for key in ("report_cache", "diagnosis_cache"):
+        if not isinstance(state.get(key), dict):
+            state[key] = {}
 
 
 def clear_report(state: MutableMapping) -> None:
@@ -66,20 +67,63 @@ def make_current_report_key(brand: str, year: int, user_input: dict) -> tuple:
     return (brand, year, *(user_input[key] for key in INPUT_FIELDS[1:]))
 
 
+def _valid_diagnosis(result: Any, brand: str) -> bool:
+    return (
+        isinstance(result, dict) and result.get("brand") == brand
+        and result.get("year") is not None
+        and all(isinstance(result.get(k, []), list) for k in ("signals", "review_flags", "warnings", "freshness"))
+        and all(isinstance(item, dict) for k in ("signals", "review_flags") for item in result.get(k, []))
+    )
+
+
+def diagnosis_needs_retry(diagnosis: dict) -> bool:
+    """Distinguish failed extraction from missing source or an empty result."""
+    return any(
+        flag.get("kind") == "document_notice"
+        and flag.get("status") not in {"missing", "empty", "no_items", "ok"}
+        for flag in diagnosis.get("review_flags", [])
+    )
+
+
+def invalidate_diagnosis(state: MutableMapping) -> None:
+    """Discard only the selected brand's diagnosis and dependent reports."""
+    brand = state["selected_brand"]
+    state["diagnosis_cache"].pop(brand, None)
+    reports = state["report_cache"]
+    for key in list(reports):
+        if isinstance(key, tuple) and len(key) == 2 and isinstance(key[1], tuple) and key[1] and key[1][0] == brand:
+            del reports[key]
+    clear_diagnosis(state)
+
+
+def restore_cached_diagnosis(state: MutableMapping) -> bool:
+    brand = state["selected_brand"]
+    if not brand:
+        return False
+    cached = state["diagnosis_cache"].get(brand)
+    if not _valid_diagnosis(cached, brand):
+        return False
+    clear_diagnosis(state)
+    state["diagnosis_brand"] = brand
+    state["brand_diagnosis"] = deepcopy(cached)
+    return True
+
+
 def ensure_diagnosis(state: MutableMapping, fetch: Callable, *, retry=False) -> None:
     brand = state["selected_brand"]
     if not brand:
         return
     if state["diagnosis_brand"] == brand and not retry:
-        return  # cache both success and failed attempt until explicit retry
-    clear_diagnosis(state)
+        return  # Do not repeat a failed attempt on ordinary reruns.
+    if not retry and restore_cached_diagnosis(state):
+        return
+    invalidate_diagnosis(state)
     state["diagnosis_brand"] = brand
     try:
         result = fetch(state["tables"], brand)
-        if (not isinstance(result, dict) or result.get("brand") != brand or result.get("year") is None
-                or any(not isinstance(result.get(k, []), list) for k in ("signals", "review_flags", "warnings", "freshness"))
-                or any(not isinstance(item, dict) for k in ("signals", "review_flags") for item in result.get(k, []))):
+        if not _valid_diagnosis(result, brand):
             raise ValueError("진단 반환 계약 불일치")
+        state["diagnosis_cache"][brand] = deepcopy(result)
         state["brand_diagnosis"] = result
     except Exception:
         logger.exception("Brand diagnosis failed")

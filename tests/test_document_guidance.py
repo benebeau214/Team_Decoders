@@ -137,5 +137,74 @@ def test_clause_group_renders_question_for_actual_quote(monkeypatch):
     app.show_contract_clause_group(group, 1)
     html = "\n".join(rendered)
     assert proposed["question"] in html and quote in html
-    assert "본사 확인 질문" in html
-    assert "fc-question-box" not in html  # no duplicate generic question box
+    assert "본사에 확인해 보세요" in html
+    assert html.count("fc-question-box") == 1
+    assert html.index("원문 인용") < html.index("fc-question-box")
+    assert "본사 확인 질문</span>" not in html
+
+
+def test_audit_evidence_groups_shared_table_without_losing_raw_rows():
+    deals = gongcha_deals()
+    entries = app._audit_evidence_entries(deals)
+    text = "\n".join(body for _, body in entries)
+    for deal in deals:
+        assert deal["row_quote"] in text
+        for line in deal["context_quote"].splitlines():
+            assert line in text
+    transaction_entries = [body for title, body in entries if "기간 중 거래" in title]
+    assert len(transaction_entries) == 1
+    assert transaction_entries[0].count("구 분 | 회사명 | 거래내역 | 당기 | 전기") == 1
+    assert transaction_entries[0].count("지배기업 | Gongcha Global Limited | 매출 등 | 880,843 | 113,174") == 1
+
+
+def test_transaction_overview_omits_repeated_questions_but_keeps_source(monkeypatch):
+    rendered = []
+    monkeypatch.setattr(app.st, "expander", lambda *_: nullcontext())
+    monkeypatch.setattr(app.st, "markdown", lambda html, **_: rendered.append(html))
+    monkeypatch.setattr(app.st, "caption", lambda value: rendered.append(value))
+    deal = {**gongcha_deals()[0], "kind": "related_party_transaction",
+            "questions": ["중복 거래별 질문"], "impact": "거래가 공급가격과 관련될 수 있습니다."}
+    app.show_related_party_transactions([deal])
+    html = "\n".join(rendered)
+    assert "중복 거래별 질문" not in html
+    assert "거래별 본사 확인 질문" not in html
+    assert "거래가 공급가격과 관련될 수 있습니다." in html
+    assert deal["row_quote"] in html
+    assert "배당수취" in html
+
+
+def test_document_reading_order_preserves_groups_and_links(monkeypatch):
+    comparison = {"kind": "document_comparison", "title": "거래 범위 확인"}
+    contract = {"kind": "contract_clause_group", "category": "광고·판촉비 분담"}
+    other = {"issue": "추가 자료 확인"}
+    groups = app.order_document_findings([comparison, other, contract])
+    assert groups == [contract, comparison, other]
+    rendered = []
+    monkeypatch.setattr(app.st, "markdown", lambda html, **_: rendered.append(html))
+    app.show_document_priority(groups)
+    html = rendered[0]
+    assert 'href="#finding-1">광고·판촉비 분담' in html
+    assert 'href="#finding-2">거래 범위 확인' in html
+    assert "위험 등급" in html
+
+
+def test_all_clause_questions_share_one_box_after_their_source_quotes(monkeypatch):
+    group = {"category": "위약금·손해배상", "items": [
+        {"kind": "contract_clause", "clause_type": "위약금·손해배상",
+         "explanation": "확인할 첫 번째 조건", "quote": "첫 번째 원문",
+         "questions": ["공통 질문?", "첫 번째 질문?"]},
+        {"kind": "contract_clause", "clause_type": "위약금·손해배상",
+         "explanation": "확인할 두 번째 조건", "quote": "두 번째 원문",
+         "questions": ["공통 질문?", "두 번째 질문?"]},
+    ]}
+    rendered = []
+    monkeypatch.setattr(app.st, "container", lambda **_: nullcontext())
+    monkeypatch.setattr(app.st, "markdown", lambda html, **_: rendered.append(html))
+    monkeypatch.setattr(app.st, "caption", lambda value: rendered.append(value))
+    app.show_contract_clause_group(group, 1)
+    html = "\n".join(rendered)
+    assert html.count("fc-question-box") == 1
+    assert html.index("첫 번째 원문") < html.index("<h4>확인 포인트 2</h4>")
+    assert html.index("두 번째 원문") < html.index("fc-question-box")
+    assert html.count("공통 질문?") == 1
+    assert "첫 번째 질문?" in html and "두 번째 질문?" in html

@@ -115,3 +115,72 @@ def test_source_year_and_financial_comparison_precision():
     assert table.iloc[4, 2] == "개별 자료 확인 필요"
     assert app.format_signal_value("영업이익률", 3.04) == "3.04%"
     assert app.format_percent(5.2) == "5.2%"
+
+
+def test_preview_revisits_brand_without_reanalysis_and_resets_on_data_change(monkeypatch):
+    monkeypatch.setenv("UI_PREVIEW", "true")
+    calls = []
+    original = Backend.diagnosis
+
+    def diagnose(self, tables, brand):
+        calls.append(brand)
+        return original(self, tables, brand)
+
+    monkeypatch.setattr(Backend, "diagnosis", diagnose)
+    at = AppTest.from_file(str(Path(app.__file__)), default_timeout=30).run()
+
+    def click(key):
+        at.button(key=key).click().run()
+        assert not at.exception
+
+    def select(brand):
+        click("ui_brand_" + hashlib.sha256(brand.encode()).hexdigest()[:20])
+
+    select("데모 카페")
+    click("ui_next_simulation")
+    click("ui_generate_report")
+    click("ui_go_explore")
+    select("데모 피자")
+    click("ui_go_explore")
+    select("데모 카페")
+    assert calls == ["데모 카페", "데모 피자"]
+    assert at.session_state["brand_diagnosis"]["brand"] == "데모 카페"
+    assert set(at.session_state["diagnosis_cache"]) == {"데모 카페", "데모 피자"}
+    assert len(at.session_state["report_cache"]) == 1
+
+    monkeypatch.setenv("FRANCHISE_DATA_DIR", "changed-preview-context")
+    at.run()
+    assert not at.exception
+    assert at.session_state["diagnosis_cache"] == {}
+    assert at.session_state["report_cache"] == {}
+    assert at.session_state["current_view"] == "explore"
+    select("데모 카페")
+    assert calls == ["데모 카페", "데모 피자", "데모 카페"]
+
+
+def test_retry_document_analysis_from_diagnosis_page(monkeypatch):
+    monkeypatch.setenv("UI_PREVIEW", "true")
+    original = Backend.diagnosis
+    calls = []
+
+    def diagnose(self, tables, brand):
+        calls.append(brand)
+        result = original(self, tables, brand)
+        if len(calls) == 1:
+            result["review_flags"].append({
+                "kind": "document_notice", "status": "partial_error",
+                "issue": "일부 문서 분석 실패", "evidence": "일부 원문 확인 필요",
+            })
+        return result
+
+    monkeypatch.setattr(Backend, "diagnosis", diagnose)
+    at = AppTest.from_file(str(Path(app.__file__)), default_timeout=30).run()
+    at.button(key="ui_brand_" + hashlib.sha256("데모 카페".encode()).hexdigest()[:20]).click().run()
+    assert not at.exception
+    rendered = "\n".join(m.value for m in at.markdown)
+    assert rendered.index("공통 확인 질문") < rendered.index("문서 분석의 한계")
+    assert any(exp.label == "문서 분석 다시 시도" for exp in at.expander)
+    at.button(key="ui_retry_document_analysis").click().run()
+    assert not at.exception
+    assert calls == ["데모 카페", "데모 카페"]
+    assert not any(button.key == "ui_retry_document_analysis" for button in at.button)

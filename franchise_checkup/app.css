@@ -1134,3 +1134,40 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+/* Section 03: review order and consistent question panels */
+.st-key-diagnosis_documents .fc-document-priority {
+  background: #f4f7fa;
+  border: 1px solid #dce4ed;
+  border-radius: 8px;
+  padding: 16px 20px;
+}
+.st-key-diagnosis_documents .fc-document-priority h4 {
+  font-size: 17px !important;
+  color: #123564;
+  margin: 0 0 6px !important;
+}
+.st-key-diagnosis_documents .fc-document-priority p {
+  color: #475569;
+  font-size: 14px;
+  line-height: 1.7;
+  margin: 0 0 8px !important;
+}
+.st-key-diagnosis_documents .fc-document-priority ol {
+  margin: 0 !important;
+  padding-left: 22px !important;
+  line-height: 1.8;
+}
+.st-key-diagnosis_documents .fc-document-priority a {
+  color: #315c88;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.st-key-diagnosis_documents [id^="finding-"] { scroll-margin-top: 80px; }
+.st-key-diagnosis_documents .fc-evidence-entry p {
+  background: #f6f8fa;
+  border-radius: 6px;
+  padding: 10px 14px !important;
+  font-variant-numeric: tabular-nums;
+  white-space: pre-wrap;
+}

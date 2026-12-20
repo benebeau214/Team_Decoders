@@ -144,6 +144,7 @@ def reset_data() -> None:
     for key in list(st.session_state):
         if key.startswith("ui_"):
             del st.session_state[key]
+    state_ops.initialize(st.session_state)
 
 
 def safe_data_error(error: Exception) -> str:
@@ -317,8 +318,8 @@ def signal_html(signal: dict, year) -> str:
     value = "해당 없음" if signal.get("level") == "해당 없음" and raw is None else format_signal_value(item, raw)
     number = finite(raw)
     definitions = {
-        "부채비율": ("자기자본에 비해 얼마나 많은 부채를 보유하는지 나타냅니다.", "부채에는 대출금뿐 아니라 매입채무 등도 포함됩니다. 실제 상환 능력은 현금 보유액, 부채 만기, 영업활동으로 확보하는 현금 등을 함께 보아야 합니다.", "부채 증가 원인과 최근 변화, 본사의 현금 확보 상황을 확인하세요."),
-        "자본잠식": ("회사의 자기자본이 자본금보다 감소했는지 확인하는 지표입니다.", "자본총계는 자산에서 부채를 뺀 순자산입니다. 자본총계가 양수지만 자본금보다 작으면 부분자본잠식, 0 이하이면 완전자본잠식입니다. 잠식 없음이 전체 재무 상태의 안전을 뜻하지는 않습니다.", "최근 자본총계 변화와 손실 누적 여부를 확인하세요."),
+        "부채비율": ("자기자본(자산에서 부채를 뺀 금액)에 비해 부채가 얼마나 많은지 나타냅니다.", "부채에는 대출금뿐 아니라 매입채무 등도 포함됩니다. 실제 상환 능력은 현금 보유액, 부채 만기, 영업활동으로 확보하는 현금 등을 함께 보아야 합니다.", "부채 증가 원인과 최근 변화, 본사의 현금 확보 상황을 확인하세요."),
+        "자본잠식": ("회사의 자기자본이 자본금보다 감소했는지 확인하는 지표입니다.", "자본총계(자기자본)는 자산에서 부채를 뺀 순자산이며, 자본금은 주주가 회사에 출자한 금액 중 회계상 자본금으로 기록된 금액입니다. 자본총계가 양수지만 자본금보다 작으면 부분자본잠식, 0 이하이면 완전자본잠식입니다. 잠식 없음이 전체 재무 상태의 안전을 뜻하지는 않습니다.", "최근 자본총계 변화와 손실 누적 여부를 확인하세요."),
         "영업이익률": ("본업에서 매출 대비 얼마나 이익을 남기는지를 나타냅니다.", "이자비용과 법인세 등을 차감하기 전의 본업 수익성을 보여주며 개별 가맹점의 이익률과 다릅니다.", "수익성 변화가 일시적인지 지속적인지 확인하세요. 영업손실만으로 가맹점 지원 축소를 단정할 수 없습니다.")}
     meaning, explanation, tip = definitions.get(item, ("", "", ""))
     if item == "부채비율" and number is not None and number >= 0:
@@ -517,6 +518,43 @@ def _document_evidence(entries):
     )
 
 
+def _audit_evidence_entries(deals):
+    """Group exact excerpts by counterparty and verified table context.
+
+    A continuation row can omit the party columns; keep its identity row
+    from the verified context as evidence, without inventing column values.
+    """
+    groups = {}
+    for deal in deals:
+        party = str(deal.get("related_party") or "거래 상대방 확인 필요")
+        row = str(deal.get("row_quote") or deal.get("quote") or "").strip()
+        context = str(deal.get("context_quote") or "").strip()
+        if not row and not context:
+            continue
+        lines = context.splitlines()
+        # The audit parser appends the party identity row for continuation
+        # rows. Separate only that exact party row from the table headers.
+        identity = ""
+        if lines and "|" in lines[-1] and party in lines[-1] and lines[-1] != row:
+            identity = lines.pop()
+        headers = tuple(lines)
+        key = (party, deal.get("table_kind"), deal.get("amount_period"),
+               deal.get("amount_unit"), headers)
+        if not headers:
+            # Without verified context, do not combine unrelated quotes.
+            key += (row,)
+        group = groups.setdefault(key, [])
+        for source in (identity, row):
+            if source and source not in group and source not in headers:
+                group.append(source)
+    entries = []
+    for key, rows in groups.items():
+        party, kind, period, _, headers = key[:5]
+        label = {"transaction": "기간 중 거래", "balance": "기말 잔액"}.get(kind, "원문 인용")
+        entries.append((f"{party} · {label}", "\n".join((*headers, *rows))))
+    return entries
+
+
 def _extract_quoted_party(issue: str) -> str:
     import re
     match = re.search(r"'([^']+)'", issue) or re.search(r'"([^"]+)"', issue)
@@ -653,7 +691,7 @@ def _finding_heading(index, category, title):
     st.markdown(
         '<div class="fc-finding-heading fc-finding-heading-inline">'
         f'<span class="fc-finding-category">{escape(category)}</span>'
-        f'<h3><span class="fc-finding-index">3.{index}</span> {escape(title)}</h3></div>',
+        f'<h3 id="finding-{index}"><span class="fc-finding-index">3.{index}</span> {escape(title)}</h3></div>',
         unsafe_allow_html=True,
     )
 
@@ -696,21 +734,15 @@ def show_contract_clause_group(group, index):
             item_questions = flag.get("questions")
             valid_questions = list(dict.fromkeys(q.strip() for q in item_questions
                                                   if isinstance(q, str) and q.strip())) if isinstance(item_questions, list) else []
-            question_html = (
-                '<div class="fc-clause-source"><span>본사 확인 질문</span><ul>'
-                + ''.join(f'<li>{escape(q)}</li>' for q in valid_questions)
-                + '</ul></div>'
-            ) if valid_questions else ''
             st.markdown(
                 '<div class="fc-clause-item">'
                 f'<h4>확인 포인트 {n}</h4>'
                 + ''.join(f'<p>{escape(v)}</p>' for v in parts)
                 + ('<p>원문을 통해 적용 조건을 확인해 주세요.</p>' if not parts else '')
-                + (f'<div class="fc-clause-sources">{question_html}{evidence_html}</div>' if question_html or evidence_html else '')
+                + (f'<div class="fc-clause-sources">{evidence_html}</div>' if evidence_html else '')
                 + '</div>', unsafe_allow_html=True,
             )
-            if not valid_questions:
-                qs.extend(CLAUSE_QUESTIONS.get(category, CLAUSE_QUESTIONS["기타"]))
+            qs.extend(valid_questions or CLAUSE_QUESTIONS.get(category, CLAUSE_QUESTIONS["기타"]))
         if qs:
             questions(list(dict.fromkeys(qs)))
         st.caption("조항의 실제 적용 범위와 적법성은 전체 계약서 및 관련 자료를 통해 별도로 확인해야 합니다.")
@@ -820,6 +852,34 @@ def group_document_findings(findings):
         else:
             result.append(flag)
     return result
+
+
+def order_document_findings(groups):
+    """UI reading order, not a legal or financial risk score."""
+    def rank(group):
+        if group.get("kind") == "contract_clause_group" and group.get("category") != "기타":
+            return 0
+        if group.get("kind") == "contract_clause_group":
+            return 1
+        if group.get("kind") == "document_comparison":
+            return 2
+        return 3
+    return sorted(groups, key=rank)
+
+
+def show_document_priority(groups):
+    if not groups:
+        return
+    first = groups[:3]
+    links = "".join(
+        f'<li><a href="#finding-{i}">{escape(group.get("category") if group.get("kind") == "contract_clause_group" else group.get("title") or group.get("issue") or "문서 확인")}</a></li>'
+        for i, group in enumerate(first, 1)
+    )
+    st.markdown(
+        '<div class="fc-document-priority"><h4>먼저 확인해 보세요</h4>'
+        '<p>가맹점 운영에 직접 관련되는 계약 조건을 먼저, 거래 문서 비교와 기타 확인 사항을 이어서 배치했습니다. 위험 등급이나 계약의 위법성 판정은 아닙니다.</p>'
+        f'<ol>{links}</ol></div>', unsafe_allow_html=True,
+    )
 
 
 def _comparison_detail(item):
@@ -939,6 +999,7 @@ def show_document_comparison(group, index):
             questions(list(dict.fromkeys(qs)))
         with st.expander("분석 근거 및 문서 원문"):
             entries = []
+            audit_deals = []
             for item in items:
                 if item.get("kind") == "document_comparison":
                     # Information disclosure CSV is a supplied summary, not a verbatim PDF quote.
@@ -948,14 +1009,7 @@ def show_document_comparison(group, index):
                             str(disclosed.get(key) or "미기재")
                             for key in ("related_party", "transaction_type", "amount")
                         )))
-                    for deal in item.get("audit_deals") or []:
-                        if deal.get("quote"):
-                            entries.append((
-                                "감사보고서 인용 · " + (deal.get("transaction_type") or "거래 정보"),
-                                deal.get("row_quote") or deal["quote"],
-                            ))
-                            if deal.get("context_quote"):
-                                entries.append(("표 제목 및 열 근거(원문 발췌)", deal["context_quote"]))
+                    audit_deals.extend(item.get("audit_deals") or [])
                 else:
                     entries.append((
                         str(item.get("issue") or "거래 정보 확인"),
@@ -963,6 +1017,7 @@ def show_document_comparison(group, index):
                             str(v) for v in (item.get("evidence"), item.get("quote")) if v
                         )),
                     ))
+            entries.extend(_audit_evidence_entries(audit_deals))
             if entries:
                 _document_evidence(list(dict.fromkeys(entries)))
             else:
@@ -980,11 +1035,8 @@ def show_related_party_transactions(flags):
     )
 
     plain(
-        "이 표는 감사보고서 주석에서 자동 추출한 본사와 관계회사 간 주요 거래 및 잔액입니다. 전체 거래 목록은 아닙니다. "
-        "거래가 있다는 사실만으로 재무상 위험이나 불공정 거래를 뜻하지는 않습니다. "
-        "다만 이런 거래가 원재료 공급, 필수품목 구매, 물류, 로열티 정산과 연결되면 "
-        "가맹점의 비용 부담이나 운영 조건에 영향을 줄 수 있어 내용을 확인해 볼 필요가 있습니다. "
-        "아래 '주요 확인 사항'은 이 거래 정보 중 문서끼리 차이가 있거나 추가 설명이 필요한 부분을 따로 정리한 영역입니다."
+        "감사보고서 주석에서 자동 추출한 본사와 특수관계자(본사와 지분·지배 관계 등으로 연결된 회사나 사람) 간 주요 거래 및 잔액입니다. "
+        "전체 거래 목록은 아니며, 거래 자체가 재무 위험이나 불공정 거래를 뜻하지는 않습니다."
     )
 
     rows = []
@@ -1016,7 +1068,7 @@ def show_related_party_transactions(flags):
 
     render_report_table(pd.DataFrame(rows))
     st.caption(
-        "추출된 금액은 문서 원문의 표기를 사용합니다. 금액 단위나 거래 기간이 확인되지 않은 항목은 원문에서 추가 확인해 주세요. 당기말은 해당 기간 말의 잔액입니다."
+        "금액은 문서 원문 표기입니다. 당기=해당 회계기간, 전기=직전 회계기간, 당기말·전기말=각 기간 말 잔액입니다. 단위나 기간이 확인되지 않은 항목은 원문에서 확인해 주세요."
     )
 
     impacts = list(dict.fromkeys(str(flag["impact"]) for flag in flags if flag.get("impact")))
@@ -1031,29 +1083,32 @@ def show_related_party_transactions(flags):
         + '</ul></div>',
         unsafe_allow_html=True,
     )
-    trade_questions = list(dict.fromkeys(
-        q for flag in flags for q in (flag.get("questions") or [])
-        if isinstance(q, str) and q.strip()
-    ))
-    if trade_questions:
-        with st.expander("거래별 본사 확인 질문"):
-            questions(trade_questions)
+    with st.expander("거래 용어 알아보기"):
+        detail_rows([
+            ("지배기업 / 종속기업", "다른 기업을 지배하는 회사 / 다른 기업의 지배를 받는 회사"),
+            ("매출 / 매입", "상품이나 용역을 판매한 거래 / 상품이나 용역 등을 구매한 거래"),
+            ("배당지급 / 배당수취", "주주에게 배당금을 지급함 / 보유한 지분에 대해 배당금을 받음"),
+            ("자금대여", "다른 회사 등에 돈을 빌려주는 거래"),
+            ("매출채권", "상품이나 용역을 판매했지만 아직 받지 못한 대금"),
+        ])
 
     with st.expander("거래 분석 근거 및 문서 원문"):
-        entries = []
+        entries = _audit_evidence_entries([
+            flag for flag in flags if flag.get("kind") == "related_party_transaction"
+        ])
         for flag in flags:
             if flag.get("kind") == "related_party_transaction":
-                party = str(flag.get("related_party") or "")
-                quote = flag.get("quote") or "원문 인용 없음"
-            else:
-                party = str(flag.get("issue") or "").partition(":")[2].strip()
-                evidence = str(flag.get("evidence") or "")
-                _, separator, original = evidence.partition("; 원문:")
-                quote = (flag.get("quote") or (original.strip() if separator else evidence) or "자료 확인 필요")
-            if flag.get("context_quote"):
-                entries.append((f"{party} · 표 제목 및 열 근거(원문 발췌)", flag["context_quote"]))
-            entries.append((party or "거래 상대방 확인 필요", str(flag.get("row_quote") or quote)))
-        _document_evidence(entries)
+                continue
+            party = str(flag.get("issue") or "").partition(":")[2].strip()
+            evidence = str(flag.get("evidence") or "")
+            _, separator, original = evidence.partition("; 원문:")
+            quote = flag.get("quote") or (original.strip() if separator else evidence)
+            if quote:
+                entries.append((party or "거래 상대방 확인 필요", str(quote)))
+        if entries:
+            _document_evidence(list(dict.fromkeys(entries)))
+        else:
+            st.caption("별도로 확인된 원문 인용이 없습니다.")
 
 
 def show_document_finding(flag, index):
@@ -1240,7 +1295,7 @@ def show_diagnosis(diagnosis: dict, available: dict) -> None:
                 if mapping_diff:
                     render_report_table(pd.DataFrame(mapping_diff, columns=["항목", "부채비율", "영업이익률"]))
                 st.markdown('<h4 class="fc-detail-heading">업종 종합값과 중위수</h4>', unsafe_allow_html=True)
-                detail_rows([("종합값", "업종의 재무제표 합산값으로 계산한 비율입니다. 검토 필요도 판정에 사용합니다."), ("중위수", "개별 기업의 재무비율을 순서대로 나열했을 때 가운데에 해당하는 값입니다. 비교용 참고값입니다.")])
+                detail_rows([("업종 종합값", "업종 내 기업들의 재무제표 항목을 먼저 합산한 뒤 계산한 비율입니다. 예를 들어 부채비율은 업종 전체 부채 합계 ÷ 자기자본 합계 × 100입니다. 기업별 비율의 단순평균은 아니며, 검토 필요도 판정에 사용합니다."), ("중위수", "개별 기업의 재무비율을 순서대로 나열했을 때 가운데에 해당하는 값입니다. 비교용 참고값입니다.")])
                 st.markdown('<h4 class="fc-detail-heading">검토 필요도 판정 기준</h4>', unsafe_allow_html=True)
                 render_report_table(pd.DataFrame([['부채비율','종합값 이하','종합값 초과','—'],['자본잠식','잠식 없음','—','부분·완전잠식'],['영업이익률','비적자 및 종합값 이상','비적자 및 종합값 미만','영업손실']], columns=['지표','낮음','보통','높음']))
                 plain("종합 검토 필요도는 개별 재무 지표의 판정을 종합합니다. 일부 자료가 없더라도 확인된 높음·보통 판정을 유지하며, 자료가 부족하면 낮음으로 추정하지 않습니다. 계약 해지·종료 비율은 판정에서 제외합니다.")
@@ -1261,8 +1316,7 @@ def show_diagnosis(diagnosis: dict, available: dict) -> None:
         diagnosis_heading(
             "03",
             "가맹점주가 확인해야 할 사항",
-            "공개 문서를 바탕으로 거래 현황과 추가 확인이 "
-            "필요한 계약 조건을 살펴봅니다.",
+            "계약 조건과 거래 문서의 확인 사항, 특수관계자 거래 현황을 살펴봅니다.",
             target="findings",
         )
 
@@ -1270,8 +1324,8 @@ def show_diagnosis(diagnosis: dict, available: dict) -> None:
             document_flags
         )
 
-        if transactions:
-            show_related_party_transactions(transactions)
+        grouped_findings = order_document_findings(group_document_findings(findings))
+        show_document_priority(grouped_findings)
 
         st.markdown(
             '<h3 class="fc-document-group-title">'
@@ -1279,8 +1333,9 @@ def show_diagnosis(diagnosis: dict, available: dict) -> None:
             unsafe_allow_html=True,
         )
 
-        if findings:
-            for i, flag in enumerate(group_document_findings(findings), 1):
+        plain("계약 조항과 공개 문서 비교 결과 중 추가 확인이 필요한 사항입니다.")
+        if grouped_findings:
+            for i, flag in enumerate(grouped_findings, 1):
                 if flag.get("kind") == "document_comparison":
                     show_document_comparison(flag, i)
                 elif flag.get("kind") == "contract_clause_group":
@@ -1293,12 +1348,21 @@ def show_diagnosis(diagnosis: dict, available: dict) -> None:
                 "계약이나 거래에 문제가 없음을 의미하지는 않습니다."
             )
 
-        show_document_notices(notices)
+        if transactions:
+            show_related_party_transactions(transactions)
 
         questions([
             "최신 재무자료와 정보공개서를 확인했나요?",
             "계약 해지·종료 사유와 갱신 조건을 확인했나요?",
         ], "공통 확인 질문")
+
+        show_document_notices(notices)
+        if available["diagnosis"] and state_ops.diagnosis_needs_retry(diagnosis):
+            with st.expander("문서 분석 다시 시도"):
+                st.caption("일부 문서 분석에 실패한 경우 브랜드 진단을 다시 실행할 수 있습니다. 다시 분석해도 모든 항목이 추출된다는 보장은 없으며, 기존 맞춤 보고서는 다시 생성해야 합니다.")
+                if st.button("다시 분석", key="ui_retry_document_analysis"):
+                    state_ops.invalidate_diagnosis(st.session_state)
+                    st.rerun()
     with st.container(key="diagnosis_sources"):
         diagnosis_heading("04", "자료 출처와 분석 범위", "보고서에 사용된 자료와 기준을 한곳에서 확인합니다.", target="sources")
         with st.container(key="diagnosis_source_body"):
@@ -1631,8 +1695,10 @@ def main() -> None:
     st.session_state.setdefault("investment_view", "simulation")
     ss = st.session_state
     backend = Backend.from_env()
-    # Prevent reuse across a developer switching preview/real mode.
-    data_context = (backend.preview, os.getenv("FRANCHISE_DATA_DIR", "").strip())
+    from llm_client import USE_MOCK
+    # Cached results belong to the current data source and analysis settings.
+    data_context = (backend.preview, os.getenv("FRANCHISE_DATA_DIR", "").strip(),
+                    USE_MOCK, os.getenv("ANTHROPIC_MODEL", "claude-haiku-5-5").strip())
     if ss.get("backend_context") != data_context:
         reset_data()
         ss["backend_context"] = data_context
@@ -1651,7 +1717,9 @@ def main() -> None:
         available = backend.available()
         prepare = available["simulation"] and ss["simulation_prepared_brand"] != ss["selected_brand"]
         diagnose = available["diagnosis"] and ss["diagnosis_brand"] != ss["selected_brand"]
-        if prepare or diagnose:
+        if diagnose and state_ops.restore_cached_diagnosis(ss):
+            diagnose = False
+        if diagnose or (prepare and ss["brand_diagnosis"] is None):
             page.markdown(
                 '<section class="fc-loading-page" role="status" aria-live="polite">'
                 '<span class="fc-loading-ring" aria-hidden="true"></span>'
@@ -1660,6 +1728,7 @@ def main() -> None:
                 '<p>재무 상태와 계약 현황, 문서 확인 사항을 정리하고 있어요.</p></section>',
                 unsafe_allow_html=True,
             )
+        if prepare or diagnose:
             # Backend is newly constructed on every rerun; restore loaded references.
             backend.tables = ss["tables"]
             backend.benchmarks = ss.get("benchmark_tables")
@@ -1684,7 +1753,6 @@ def main() -> None:
                 if backend.preview:
                     st.caption("UI PREVIEW · 가상 브랜드·수치·문서·보고서를 표시합니다.")
                 else:
-                    from llm_client import USE_MOCK
                     if USE_MOCK:
                         st.caption("[MOCK] 문서 분석 및 AI 해설은 데모 모드입니다.")
                 if ss["current_view"] == "simulation" and available["simulation"]:
@@ -1692,7 +1760,7 @@ def main() -> None:
                 elif diagnosis is None:
                     st.error(ss["diagnosis_error"] or "현재 브랜드 진단을 이용할 수 없습니다.")
                     if available["diagnosis"] and st.button("브랜드 진단 다시 시도", key="ui_retry_diagnosis"):
-                        ss["diagnosis_brand"] = None
+                        state_ops.invalidate_diagnosis(ss)
                         st.rerun()
                 elif ss["current_view"] == "diagnosis":
                     with st.container(key="diagnosis_page"):
