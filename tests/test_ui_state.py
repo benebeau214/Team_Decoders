@@ -111,7 +111,17 @@ def test_brand_change_discards_previous_combination(state, calls):
     u.ensure_diagnosis(state, diagnose)
     u.select_brand(state, "A")
     u.ensure_diagnosis(state, diagnose)
-    assert calls == {"diagnosis": 3, "simulation": 1, "report": 1, "prepare": 1}
+    assert calls == {"diagnosis": 2, "simulation": 1, "report": 1, "prepare": 1}
+    assert state["brand_diagnosis"]["brand"] == "A"
+    assert set(state["diagnosis_cache"]) == {"A", "B"}
+    assert state["report_result"] is None
+    u.ensure_simulation_data(state, lambda tables, brand: {
+        "brand": brand, "year": 2025, "disc_row": {}, "region_rows": pd.DataFrame()
+    })
+    u.ensure_simulation(state, conditions(), simulate)
+    u.request_report(state, report)
+    assert calls["report"] == 1
+    assert state["report_status"] == "success"
 
 
 def test_navigation_preserves_current_results(state, calls):
@@ -327,13 +337,18 @@ def test_current_report_schema_keeps_headline_risks_and_whole_evidence():
     assert u.report_evidence_lines(report_data()["review_items"][0]) == ["근거"]
 
 
-def test_report_toc_title_shortens_only_display_copy():
+def test_report_evidence_lines_preserves_source_slashes_and_separates_paragraphs():
+    evidence = "금액: 10 (당기) / 5 (전기)\n\n원문: A | B / C"
+    assert u.report_evidence_lines({"evidence": evidence}) == [
+        "금액: 10 (당기) / 5 (전기)", "원문: A | B / C",
+    ]
+    assert u.report_evidence_lines({"evidence": "기존 / 원문"}) == ["기존 / 원문"]
+
+
+def test_report_toc_title_preserves_full_question():
     factor = "본사 부채비율이 개인 대출 부담과 결합될 때 본사 재무 건전성은 충분한가요?"
-    shortened = u.report_toc_title(factor, limit=24)
-    assert shortened.endswith("…")
-    assert len(shortened) <= 25
-    assert factor == "본사 부채비율이 개인 대출 부담과 결합될 때 본사 재무 건전성은 충분한가요?"
-    assert u.report_toc_title("계약 종료 조건") == "계약 종료 조건"
+    assert u.report_toc_title(factor) == factor
+    assert u.report_toc_title("계약  종료\n조건") == "계약 종료 조건"
 
 
 @pytest.mark.parametrize("field,value", [("summary", {"headline":"설명", "common_risks":"문자열"}),
@@ -361,3 +376,65 @@ def test_current_report_schema_is_reused_and_fallback_can_retry(state, calls):
     assert state["report_status"] == "success"
     u.request_report(state, generate)
     assert len(attempts) == 2 and calls["simulation"] == 1
+
+def test_diagnosis_cache_is_session_local_and_copies_nested_results(state):
+    u.select_brand(state, "A")
+    original = {"brand": "A", "year": 2025, "review_flags": [{"issue": "원래 내용"}]}
+    u.ensure_diagnosis(state, lambda *_: original)
+    state["brand_diagnosis"]["review_flags"][0]["issue"] = "변경"
+    u.select_brand(state, "B")
+    u.select_brand(state, "A")
+    u.ensure_diagnosis(state, lambda *_: pytest.fail("cache miss"))
+    assert state["brand_diagnosis"]["review_flags"][0]["issue"] == "원래 내용"
+    state["brand_diagnosis"]["review_flags"][0]["issue"] = "다시 변경"
+    assert state["diagnosis_cache"]["A"]["review_flags"][0]["issue"] == "원래 내용"
+    other = {}
+    u.initialize(other)
+    assert other["diagnosis_cache"] == {}
+
+
+def test_failed_diagnosis_not_cached_across_brand_switch(state):
+    u.select_brand(state, "A")
+    u.ensure_diagnosis(state, lambda *_: {"brand": "wrong", "year": 2025})
+    assert "A" not in state["diagnosis_cache"]
+    u.select_brand(state, "B")
+    u.select_brand(state, "A")
+    u.ensure_diagnosis(state, lambda *_: {"brand": "A", "year": 2025})
+    assert state["diagnosis_error"] is None
+    assert "A" in state["diagnosis_cache"]
+
+
+def test_retry_partial_diagnosis_invalidates_only_selected_brand_reports(state, calls):
+    diagnose, simulate, report = prepare(state, calls)
+    partial = {"brand": "A", "year": 2025, "review_flags": [
+        {"kind": "document_notice", "status": "partial_error"}
+    ]}
+    u.ensure_diagnosis(state, lambda *_: partial, retry=True)
+    assert u.diagnosis_needs_retry(state["brand_diagnosis"])
+    u.ensure_simulation(state, conditions(), simulate)
+    u.request_report(state, report)
+    u.select_brand(state, "B")
+    u.ensure_diagnosis(state, diagnose)
+    u.ensure_simulation_data(state, lambda tables, brand: {
+        "brand": brand, "year": 2025, "disc_row": {}, "region_rows": pd.DataFrame()
+    })
+    u.ensure_simulation(state, conditions("B"), simulate)
+    u.request_report(state, report)
+    u.select_brand(state, "A")
+    u.ensure_diagnosis(state, lambda *_: pytest.fail("partial cache should be reused"))
+    assert u.diagnosis_needs_retry(state["brand_diagnosis"])
+    u.ensure_diagnosis(state, diagnose, retry=True)
+    assert not u.diagnosis_needs_retry(state["brand_diagnosis"])
+    assert set(state["diagnosis_cache"]) == {"A", "B"}
+    assert {key[1][0] for key in state["report_cache"]} == {"B"}
+    u.ensure_simulation_data(state, lambda tables, brand: {
+        "brand": brand, "year": 2025, "disc_row": {}, "region_rows": pd.DataFrame()
+    })
+    u.ensure_simulation(state, conditions(), simulate)
+    u.request_report(state, report)
+    assert calls["report"] == 3
+
+
+@pytest.mark.parametrize("status", ["missing", "empty", "no_items"])
+def test_missing_or_empty_document_does_not_offer_retry(status):
+    assert not u.diagnosis_needs_retry({"review_flags": [{"kind": "document_notice", "status": status}]})

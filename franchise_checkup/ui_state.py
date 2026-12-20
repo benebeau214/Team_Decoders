@@ -8,8 +8,7 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 INPUT_FIELDS = ("brand", "region", "deposit", "key_money", "loan_amount", "loan_rate", "user_type")
-REPORT_CACHE_VERSION = 4
-REPORT_TOC_TITLE_LIMIT = 38
+REPORT_CACHE_VERSION = 6
 DEFAULTS = {
     "tables": None, "load_error": None, "current_view": "explore",
     "benchmark_tables": None, "investment_view": "simulation", "simulation_errors": None,
@@ -18,7 +17,7 @@ DEFAULTS = {
     "diagnosis_error": None, "user_input": None, "simulation_key": None,
     "simulation_result": None, "simulation_error": None, "report_key": None,
     "report_result": None, "report_status": None, "report_error": None,
-    "report_cache": None,
+    "report_cache": None, "diagnosis_cache": None,
 }
 
 
@@ -26,8 +25,9 @@ def initialize(state: MutableMapping) -> None:
     for key, value in DEFAULTS.items():
         if key not in state:
             state[key] = value
-    if not isinstance(state.get("report_cache"), dict):
-        state["report_cache"] = {}
+    for key in ("report_cache", "diagnosis_cache"):
+        if not isinstance(state.get(key), dict):
+            state[key] = {}
 
 
 def clear_report(state: MutableMapping) -> None:
@@ -66,20 +66,63 @@ def make_current_report_key(brand: str, year: int, user_input: dict) -> tuple:
     return (brand, year, *(user_input[key] for key in INPUT_FIELDS[1:]))
 
 
+def _valid_diagnosis(result: Any, brand: str) -> bool:
+    return (
+        isinstance(result, dict) and result.get("brand") == brand
+        and result.get("year") is not None
+        and all(isinstance(result.get(k, []), list) for k in ("signals", "review_flags", "warnings", "freshness"))
+        and all(isinstance(item, dict) for k in ("signals", "review_flags") for item in result.get(k, []))
+    )
+
+
+def diagnosis_needs_retry(diagnosis: dict) -> bool:
+    """Distinguish failed extraction from missing source or an empty result."""
+    return any(
+        flag.get("kind") == "document_notice"
+        and flag.get("status") not in {"missing", "empty", "no_items", "ok"}
+        for flag in diagnosis.get("review_flags", [])
+    )
+
+
+def invalidate_diagnosis(state: MutableMapping) -> None:
+    """Discard only the selected brand's diagnosis and dependent reports."""
+    brand = state["selected_brand"]
+    state["diagnosis_cache"].pop(brand, None)
+    reports = state["report_cache"]
+    for key in list(reports):
+        if isinstance(key, tuple) and len(key) == 2 and isinstance(key[1], tuple) and key[1] and key[1][0] == brand:
+            del reports[key]
+    clear_diagnosis(state)
+
+
+def restore_cached_diagnosis(state: MutableMapping) -> bool:
+    brand = state["selected_brand"]
+    if not brand:
+        return False
+    cached = state["diagnosis_cache"].get(brand)
+    if not _valid_diagnosis(cached, brand):
+        return False
+    clear_diagnosis(state)
+    state["diagnosis_brand"] = brand
+    state["brand_diagnosis"] = deepcopy(cached)
+    return True
+
+
 def ensure_diagnosis(state: MutableMapping, fetch: Callable, *, retry=False) -> None:
     brand = state["selected_brand"]
     if not brand:
         return
     if state["diagnosis_brand"] == brand and not retry:
-        return  # cache both success and failed attempt until explicit retry
-    clear_diagnosis(state)
+        return  # Do not repeat a failed attempt on ordinary reruns.
+    if not retry and restore_cached_diagnosis(state):
+        return
+    invalidate_diagnosis(state)
     state["diagnosis_brand"] = brand
     try:
         result = fetch(state["tables"], brand)
-        if (not isinstance(result, dict) or result.get("brand") != brand or result.get("year") is None
-                or any(not isinstance(result.get(k, []), list) for k in ("signals", "review_flags", "warnings", "freshness"))
-                or any(not isinstance(item, dict) for k in ("signals", "review_flags") for item in result.get(k, []))):
+        if not _valid_diagnosis(result, brand):
             raise ValueError("진단 반환 계약 불일치")
+        state["diagnosis_cache"][brand] = deepcopy(result)
         state["brand_diagnosis"] = result
     except Exception:
         logger.exception("Brand diagnosis failed")
@@ -199,21 +242,16 @@ def report_summary_parts(report: dict) -> tuple[str, list[str]]:
 
 
 def report_evidence_lines(item: dict) -> list[str]:
+    """Show explicit evidence paragraphs separately, preserving slashes in source data."""
     evidence = item["evidence"]
-    return [evidence] if isinstance(evidence, str) else evidence
+    if isinstance(evidence, str):
+        return [part.strip() for part in evidence.split("\n\n") if part.strip()]
+    return evidence
 
 
-def report_toc_title(factor: str, limit: int = REPORT_TOC_TITLE_LIMIT) -> str:
-    """본문 소제목은 보존하고 목차에 표시할 때만 짧게 줄인다."""
-    title = " ".join(str(factor).split())
-    if len(title) <= limit:
-        return title
-    prefix = title[:limit].rstrip()
-    if " " in prefix:
-        candidate = prefix.rsplit(" ", 1)[0].rstrip(" ,·:-")
-        if len(candidate) >= limit // 2:
-            prefix = candidate
-    return prefix.rstrip(" ,·:-") + "…"
+def report_toc_title(factor: str) -> str:
+    """Keep the complete question in the table of contents; normalize whitespace only."""
+    return " ".join(str(factor).split())
 
 
 def request_report(state: MutableMapping, generate: Callable) -> None:

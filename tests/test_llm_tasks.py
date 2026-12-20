@@ -108,6 +108,33 @@ def test_personal_report_schema_validation_and_prompt(personal_inputs, personal_
     assert data["evidence_facts"]
 
 
+def test_personal_report_supplies_investment_composition_and_rate_guidance(
+    personal_inputs, personal_response
+):
+    personal_inputs[1]["startup_cost"] = 10000
+    llm = Mock(return_value=json.dumps(personal_response))
+    result = write_personalized_report(*personal_inputs, llm)
+    assert result["status"] == "success"
+    prompt = llm.call_args.args[0]
+    instructions, payload = prompt.split("<analysis_data>", 1)
+    data = json.loads(unescape(payload.removesuffix("</analysis_data>")))
+    assert data["startup_cost"] == 10000
+    assert data["total_investment"] == 15000
+    assert data["user_input"]["loan_amount"] == 7000
+    facts = list(data["evidence_facts"].values())
+    assert "공시 창업비용: 10,000만 원" in facts
+    assert any(
+        "계산된 총투자금: 15,000만 원" in fact
+        and "공시 창업비용 + 입력 보증금 + 권리금" in fact
+        and "대출금은 자금 조달 수단이므로 별도 가산하지 않음" in fact
+        for fact in facts
+    )
+    assert "대출금은 총투자금의 조달 수단으로 별도 가산하지 않으며" in instructions
+    assert "대출금과 금리가 월 이자 비용에 반영" in instructions
+    assert "비교 기준이 제공되지 않으면 높거나 낮다고 평가하지 말고" in instructions
+    assert "폐업률이나 창업 실패율로 해석하지 마세요" in instructions
+
+
 def test_personal_report_materializes_selected_evidence_ids(
     personal_inputs, personal_response
 ):
@@ -252,10 +279,9 @@ def test_personal_report_materializes_ids_returned_under_evidence_alias(
     item = result["report"]["review_items"][0]
     assert result["status"] == "success"
     assert not any(fact_id in item["evidence"] for fact_id in captured["facts"])
-    assert all(
-        captured["facts"][fact_id] in item["evidence"]
-        for fact_id in list(captured["facts"])[:2]
-    )
+    assert item["evidence"].split("\n\n") == [
+        captured["facts"][fact_id] for fact_id in list(captured["facts"])[:2]
+    ]
 
 
 def test_personal_report_preserves_all_titles_without_category_grouping(
@@ -1113,7 +1139,10 @@ def test_normal_valid_deal():
 
     result = extract_related_party_deals(note_text, mock_llm_call)
 
-    assert result == {"status": "ok", "items": [expected_item]}
+    assert result["status"] == "ok"
+    assert len(result["items"]) == 1
+    assert {field: result["items"][0][field] for field in expected_item} == expected_item
+    assert result["items"][0]["amount_period"] == ""
     assert result["items"][0]["quote"] in note_text
 
 def test_boundary_no_deals():
@@ -1325,7 +1354,10 @@ def test_clause_extraction_keeps_valid_item_when_later_item_is_invalid():
         lambda _prompt: json.dumps({"items": [valid, {"type": "기타"}]}, ensure_ascii=False),
     )
 
-    assert result == {"status": "ok", "items": [valid], "dropped": 1}
+    assert result["status"] == "ok" and result["dropped"] == 1
+    assert len(result["items"]) == 1
+    assert {key: result["items"][0][key] for key in valid} == valid
+    assert result["items"][0]["questions"]
 
 
 @pytest.mark.parametrize(

@@ -223,7 +223,8 @@ def test_cross_check_partial_disclosure_keeps_missing_field_warnings():
     issues = cross_check_documents([], {"related_party": "가상유통"})
     assert len(issues) == 3
     for field in ("relationship", "transaction_type", "amount"):
-        assert any(field in issue["issue"] for issue in issues)
+        assert any(issue["field"] == field and issue["comparison_type"] == "missing_disclosure_field"
+                   for issue in issues)
 
 
 def test_cross_check_empty_disclosure_with_audit_deal_still_warns():

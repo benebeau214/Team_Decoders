@@ -6,6 +6,7 @@ import html
 import logging
 import math
 import os
+import re
 import sys
 from pathlib import Path
 from typing import SupportsFloat
@@ -19,6 +20,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from franchise_checkup import ui_state as state_ops
+from franchise_checkup.audit_table import amount_display, table_records
 from franchise_checkup.payback import UNCERTAIN_MONTHS
 from franchise_checkup.ui_backend import Backend
 
@@ -143,6 +145,7 @@ def reset_data() -> None:
     for key in list(st.session_state):
         if key.startswith("ui_"):
             del st.session_state[key]
+    state_ops.initialize(st.session_state)
 
 
 def safe_data_error(error: Exception) -> str:
@@ -316,8 +319,8 @@ def signal_html(signal: dict, year) -> str:
     value = "해당 없음" if signal.get("level") == "해당 없음" and raw is None else format_signal_value(item, raw)
     number = finite(raw)
     definitions = {
-        "부채비율": ("자기자본에 비해 얼마나 많은 부채를 보유하는지 나타냅니다.", "부채에는 대출금뿐 아니라 매입채무 등도 포함됩니다. 실제 상환 능력은 현금 보유액, 부채 만기, 영업활동으로 확보하는 현금 등을 함께 보아야 합니다.", "부채 증가 원인과 최근 변화, 본사의 현금 확보 상황을 확인하세요."),
-        "자본잠식": ("회사의 자기자본이 자본금보다 감소했는지 확인하는 지표입니다.", "자본총계는 자산에서 부채를 뺀 순자산입니다. 자본총계가 양수지만 자본금보다 작으면 부분자본잠식, 0 이하이면 완전자본잠식입니다. 잠식 없음이 전체 재무 상태의 안전을 뜻하지는 않습니다.", "최근 자본총계 변화와 손실 누적 여부를 확인하세요."),
+        "부채비율": ("자기자본(자산에서 부채를 뺀 금액)에 비해 부채가 얼마나 많은지 나타냅니다.", "부채에는 대출금뿐 아니라 매입채무 등도 포함됩니다. 실제 상환 능력은 현금 보유액, 부채 만기, 영업활동으로 확보하는 현금 등을 함께 보아야 합니다.", "부채 증가 원인과 최근 변화, 본사의 현금 확보 상황을 확인하세요."),
+        "자본잠식": ("회사의 자기자본이 자본금보다 감소했는지 확인하는 지표입니다.", "자본총계(자기자본)는 자산에서 부채를 뺀 순자산이며, 자본금은 주주가 회사에 출자한 금액 중 회계상 자본금으로 기록된 금액입니다. 자본총계가 양수지만 자본금보다 작으면 부분자본잠식, 0 이하이면 완전자본잠식입니다. 잠식 없음이 전체 재무 상태의 안전을 뜻하지는 않습니다.", "최근 자본총계 변화와 손실 누적 여부를 확인하세요."),
         "영업이익률": ("본업에서 매출 대비 얼마나 이익을 남기는지를 나타냅니다.", "이자비용과 법인세 등을 차감하기 전의 본업 수익성을 보여주며 개별 가맹점의 이익률과 다릅니다.", "수익성 변화가 일시적인지 지속적인지 확인하세요. 영업손실만으로 가맹점 지원 축소를 단정할 수 없습니다.")}
     meaning, explanation, tip = definitions.get(item, ("", "", ""))
     if item == "부채비율" and number is not None and number >= 0:
@@ -378,14 +381,18 @@ def benchmark_details(signals, year):
     return benches, common, different
 
 
-def render_report_table(frame: pd.DataFrame) -> None:
+def _report_table_html(frame: pd.DataFrame, wrapper_class="") -> str:
     """One escaped, read-only table renderer for all report tables."""
     headers = "".join(f'<th scope="col">{escape(col)}</th>' for col in frame.columns)
     rows = "".join(
         '<tr>' + ''.join(f'<td>{escape(value) if not (pd.api.types.is_scalar(value) and pd.isna(value)) else "확인 필요"}</td>' for value in row) + '</tr>'
         for row in frame.itertuples(index=False, name=None)
     )
-    st.markdown(f'<div class="fc-table-wrap"><table class="fc-data-table"><thead><tr>{headers}</tr></thead><tbody>{rows}</tbody></table></div>', unsafe_allow_html=True)
+    return f'<div class="fc-table-wrap {escape(wrapper_class)}"><table class="fc-data-table"><thead><tr>{headers}</tr></thead><tbody>{rows}</tbody></table></div>'
+
+
+def render_report_table(frame: pd.DataFrame) -> None:
+    st.markdown(_report_table_html(frame), unsafe_allow_html=True)
 
 
 def detail_rows(rows):
@@ -455,6 +462,8 @@ def classify_document_flags(flags):
         "특수관계자 거래 추출 결과 없음",
         "특수관계자 거래 추출 부분 실패",
         "특수관계자 거래 추출 확인 필요",
+        "특수관계자 거래 자동 분석 확인 필요",
+        "불리한 계약 조항 자동 분석 확인 필요",
         "특수관계자 거래 추출 실패",
         "감사보고서 주석 원문 없음",
         "감사보고서 주석 자료 누락",
@@ -478,7 +487,14 @@ def classify_document_flags(flags):
         if issue == "특수관계자 거래 항목 추출 오류":
             continue
 
-        if issue.startswith("특수관계자 거래 확인:"):
+        kind = flag.get("kind")
+        if kind == "related_party_transaction":
+            transactions.append(flag)
+        elif kind == "document_notice":
+            notices.append(flag)
+        elif kind in ("document_comparison", "contract_clause"):
+            findings.append(flag)
+        elif issue.startswith("특수관계자 거래 확인:"):
             transactions.append(flag)
 
         elif issue.startswith(status_labels):
@@ -492,19 +508,142 @@ def classify_document_flags(flags):
 
 
 # UI document layout v2: grouped evidence and comparison cards
-def _document_evidence(entries):
-    """Render evidence in one HTML block; all document text is escaped."""
-    st.markdown(
-        '<div class="fc-evidence-list">'
-        + ''.join(
-            '<div class="fc-evidence-entry">'
-            f'<h4>{escape(title)}</h4>'
-            f'<p>{escape(body)}</p></div>'
-            for title, body in entries
-        )
-        + '</div>',
-        unsafe_allow_html=True,
-    )
+def _verified_short_evidence_row(line, header, audit_deals):
+    """Recognize a shortened paired row from already verified source metadata.
+
+    In a grouped source excerpt the preceding identity row may be absent.
+    Match the exact row, header and parsed values; do not fill omitted cells.
+    """
+    cells = [cell.strip() for cell in line.split("|")]
+    labels = ["".join(cell.split()) for cell in header]
+    if labels[-2:] not in (["당기", "전기"], ["당기말", "전기말"]):
+        return False
+    # Only recognize the specific paired layouts supported by audit_table.
+    party_headers = {"회사명", "특수관계자", "특수관계자명"}
+    type_headers = {"거래내역", "구분", "내역", "계정과목"}
+    paired = (len(labels) == 5 and labels[0] in {"구분", "특수관계구분"}
+              and labels[1] in party_headers and labels[2] in type_headers)
+    paired_single = len(labels) == 4 and labels[0] in party_headers and labels[1] in type_headers
+    if not (paired or paired_single) or len(cells) not in (3, 4) or len(cells) >= len(header):
+        return False
+    for deal in audit_deals:
+        if (str(deal.get("row_quote") or "").strip() != line.strip()
+                or deal.get("amount_period") not in {"당기", "당기말"}
+                or deal.get("table_kind") not in {"transaction", "balance"}):
+            continue
+        context_headers = [
+            ["".join(cell.split()) for cell in raw.split("|")]
+            for raw in str(deal.get("context_quote") or "").splitlines() if "|" in raw
+        ]
+        if labels not in context_headers:
+            continue
+        if cells[-3:] != [deal.get("transaction_type"), deal.get("current_amount"), deal.get("previous_amount")]:
+            continue
+        if not deal.get("related_party") or (len(cells) == 4 and cells[0] != deal["related_party"]):
+            continue
+        return True
+    return False
+
+
+def _evidence_table_html(body, audit_deals=()):
+    """Format verified audit-table excerpts without guessing lost columns."""
+    lines = str(body).splitlines()
+    first = next((i for i, line in enumerate(lines) if "|" in line), None)
+    if first is None:
+        return None
+    metadata = lines[:first]
+    # Reuse the source parser to ensure that every displayed row has a
+    # supported, unambiguous layout. Otherwise show the source unchanged.
+    records = list(table_records(str(body)))
+    verified_rows = {r["row_quote"] for r in records}
+    header = [cell.strip() for cell in lines[first].split("|")]
+    normalized = ["".join(cell.split()) for cell in header]
+    data_start = first + 1
+    paired = normalized[-2:] in (["당기", "전기"], ["당기말", "전기말"])
+    simple = paired and len(header) in (4, 5)
+    if not simple:
+        if data_start >= len(lines) or "|" not in lines[data_start]:
+            return None
+        detail = [cell.strip() for cell in lines[data_start].split("|")]
+        data_start += 1
+        if paired and len(header) == 3 and len(detail) % 2 == 0:
+            half = len(detail) // 2
+            if detail[:half] != detail[half:]:
+                return None
+            header = [header[0]] + [f"{period} · {name}" for period in header[1:] for name in detail[:half]]
+        elif len(header) == 3 and normalized[1:] in (["수익", "비용"], ["채권", "채무"]):
+            # Retain the original group labels without guessing their spans.
+            metadata.append("원문 상위 열: " + " · ".join(header))
+            header = [header[0], *detail]
+        else:
+            return None
+    data = []
+    omitted_identity = False
+    for line in lines[data_start:]:
+        short_verified = simple and _verified_short_evidence_row(line, header, audit_deals)
+        if line.strip() not in verified_rows and not short_verified:
+            return None
+        cells = [cell.strip() for cell in line.split("|")]
+        if len(cells) != len(header):
+            if not simple or (not data and not short_verified) or len(cells) not in (3, 4) or len(cells) > len(header):
+                return None
+            # Continuation rows omit leading identity columns in the original.
+            omitted_identity = True
+            cells = [""] * (len(header) - len(cells)) + cells
+        data.append(cells)
+    if not data:
+        return None
+    caption = '<div class="fc-evidence-caption">' + '<br>'.join(escape(line) for line in metadata) + '</div>' if metadata else ""
+    note = '<small class="fc-evidence-note">원문 발췌 · 원문에서 생략된 앞쪽 셀은 빈칸으로 표시했습니다.</small>' if omitted_identity else ""
+    return caption + _report_table_html(pd.DataFrame(data, columns=header), "fc-evidence-table") + note
+
+
+def _document_evidence(entries, audit_deals=()):
+    """Render verified tables as columns; preserve other excerpts as text."""
+    blocks = []
+    for title, body in entries:
+        formatted = _evidence_table_html(body, audit_deals)
+        if formatted is None:
+            formatted = f'<p style="white-space: pre-wrap">{escape(body)}</p>'
+        blocks.append(f'<div class="fc-evidence-entry"><h4>{escape(title)}</h4>{formatted}</div>')
+    st.markdown('<div class="fc-evidence-list">' + "".join(blocks) + '</div>', unsafe_allow_html=True)
+
+
+def _audit_evidence_entries(deals):
+    """Group exact excerpts by counterparty and verified table context.
+
+    A continuation row can omit the party columns; keep its identity row
+    from the verified context as evidence, without inventing column values.
+    """
+    groups = {}
+    for deal in deals:
+        party = str(deal.get("related_party") or "거래 상대방 확인 필요")
+        row = str(deal.get("row_quote") or deal.get("quote") or "").strip()
+        context = str(deal.get("context_quote") or "").strip()
+        if not row and not context:
+            continue
+        lines = context.splitlines()
+        # The audit parser appends the party identity row for continuation
+        # rows. Separate only that exact party row from the table headers.
+        identity = ""
+        if lines and "|" in lines[-1] and party in lines[-1] and lines[-1] != row:
+            identity = lines.pop()
+        headers = tuple(lines)
+        key = (party, deal.get("table_kind"), deal.get("amount_period"),
+               deal.get("amount_unit"), headers)
+        if not headers:
+            # Without verified context, do not combine unrelated quotes.
+            key += (row,)
+        group = groups.setdefault(key, [])
+        for source in (identity, row):
+            if source and source not in group and source not in headers:
+                group.append(source)
+    entries = []
+    for key, rows in groups.items():
+        party, kind, period, _, headers = key[:5]
+        label = {"transaction": "기간 중 거래", "balance": "기말 잔액"}.get(kind, "원문 인용")
+        entries.append((f"{party} · {label}", "\n".join((*headers, *rows))))
+    return entries
 
 
 def _extract_quoted_party(issue: str) -> str:
@@ -621,6 +760,10 @@ CLAUSE_QUESTIONS = {
 
 
 def _clause_parts(flag):
+    if flag.get("kind") == "contract_clause":
+        category = flag.get("clause_type")
+        return (category if category in CLAUSE_QUESTIONS else "기타",
+                str(flag.get("explanation") or ""))
     issue = str(flag.get("issue") or "")
     if not issue.startswith("점주 확인 조항:"):
         return None
@@ -635,11 +778,38 @@ def _clause_parts(flag):
     return "기타", body
 
 
-def _finding_heading(index, category, title):
+def _document_group_priority(group):
+    """Use the highest backend priority among the findings in a card."""
+    items = group.get("items") or [group]
+    priorities = [
+        item["priority"] for item in items
+        if type(item.get("priority")) is int and item["priority"] in (1, 2, 3)
+    ]
+    return min(priorities, default=None)
+
+
+def _priority_badge(group):
+    priority = _document_group_priority(group)
+    labels = {1: "우선 확인", 2: "확인 권장", 3: "참고"}
+    if priority is None:
+        return ""
+    # Display the label belonging to the highest-priority member.
+    items = group.get("items") or [group]
+    label = next(
+        (item["priority_label"] for item in items
+         if item.get("priority") == priority
+         and item.get("priority_label") == labels[priority]),
+        labels[priority],
+    )
+    return f'<span class="fc-priority-badge fc-priority-{priority}">{escape(label)}</span>'
+
+
+def _finding_heading(index, category, title, group):
     st.markdown(
         '<div class="fc-finding-heading fc-finding-heading-inline">'
-        f'<span class="fc-finding-category">{escape(category)}</span>'
-        f'<h3><span class="fc-finding-index">3.{index}</span> {escape(title)}</h3></div>',
+        '<div class="fc-finding-meta">'
+        f'<span class="fc-finding-category">{escape(category)}</span>{_priority_badge(group)}</div>'
+        f'<h3 id="finding-{index}"><span class="fc-finding-index">3.{index}</span> {escape(title)}</h3></div>',
         unsafe_allow_html=True,
     )
 
@@ -661,9 +831,9 @@ def _clause_evidence(flag):
 def show_contract_clause_group(group, index):
     category = group["category"]
     items = group["items"]
-    qs = list(CLAUSE_QUESTIONS.get(category, CLAUSE_QUESTIONS["기타"]))
+    qs = []
     with st.container(key=f"document_card_{index}", border=True):
-        _finding_heading(index, "계약 조건", category)
+        _finding_heading(index, "계약 조건", category, group)
         st.caption(f"확인 포인트 {len(items)}건 · 아래 설명은 자동 분석 결과이며 번호는 계약서의 조항 번호가 아닙니다.")
         for n, flag in enumerate(items, 1):
             _, reason = _clause_parts(flag)
@@ -679,6 +849,9 @@ def show_contract_clause_group(group, index):
                 for label, value in (("추가 근거", evidence), ("원문 인용", quote))
                 if value
             )
+            item_questions = flag.get("questions")
+            valid_questions = list(dict.fromkeys(q.strip() for q in item_questions
+                                                  if isinstance(q, str) and q.strip())) if isinstance(item_questions, list) else []
             st.markdown(
                 '<div class="fc-clause-item">'
                 f'<h4>확인 포인트 {n}</h4>'
@@ -687,10 +860,86 @@ def show_contract_clause_group(group, index):
                 + (f'<div class="fc-clause-sources">{evidence_html}</div>' if evidence_html else '')
                 + '</div>', unsafe_allow_html=True,
             )
-            if isinstance(flag.get("questions"), list):
-                qs.extend(q.strip() for q in flag["questions"] if isinstance(q, str) and q.strip())
-        questions(list(dict.fromkeys(qs)))
+            qs.extend(valid_questions or CLAUSE_QUESTIONS.get(category, CLAUSE_QUESTIONS["기타"]))
+        if qs:
+            questions(list(dict.fromkeys(qs)))
         st.caption("조항의 실제 적용 범위와 적법성은 전체 계약서 및 관련 자료를 통해 별도로 확인해야 합니다.")
+
+
+_COMPARISON_FIELD_LABELS = {
+    "related_party": "거래 상대방",
+    "relationship": "특수관계 유형",
+    "transaction_type": "거래 유형",
+    "amount": "거래 금액",
+}
+
+
+def _structured_comparison_meta(item):
+    code = item.get("comparison_type")
+    field = item.get("field")
+    label = _COMPARISON_FIELD_LABELS.get(field, "거래 정보")
+    titles = {
+        "audit_only_party": "정보공개서에서 확인되지 않은 거래처",
+        "disclosure_only_party": "감사보고서에서 확인되지 않은 거래처",
+        "ambiguous_match": "거래의 비교 대상 및 범위 확인",
+        "scope_difference": "거래 유형·공시 범위 비교 불가",
+        "not_comparable": f"{label} 직접 비교 불가",
+        "missing_audit_field": f"감사보고서 {label} 확인 필요",
+        "missing_disclosure_field": f"정보공개서 {label} 확인 필요",
+        "value_difference": f"공개 문서 간 {label} 표기 차이",
+    }
+    descriptions = {
+        "audit_only_party": "감사보고서에는 나타나지만 제공된 정보공개서 자료에서는 같은 거래처를 확인하지 못했습니다.",
+        "disclosure_only_party": "정보공개서에는 나타나지만 추출된 감사보고서 자료에서는 같은 거래처를 확인하지 못했습니다.",
+        "ambiguous_match": "동일 거래 상대방의 감사보고서 항목이 여러 건이어서 어느 항목이 정보공개서와 대응하는지 확정할 수 없습니다. 서로 다른 유형의 금액을 합산하거나 불일치로 판정하지 않습니다.",
+        "scope_difference": "같은 거래처라도 두 문서의 거래 유형이 서로 달라 동일 거래인지 확정할 수 없습니다. 금액을 직접 대조하지 않습니다.",
+        "not_comparable": "비공개·미기재 또는 단위·기간·집계 범위 미확인으로 직접 비교할 수 없습니다. 실제 불일치를 뜻하지 않습니다.",
+        "missing_audit_field": "감사보고서에서 비교에 필요한 값의 확인이 필요합니다.",
+        "missing_disclosure_field": "정보공개서에서 비교에 필요한 값의 확인이 필요합니다.",
+        "value_difference": "두 문서의 표기 차이가 있습니다. 거래 유형·기간·공시 범위 및 단위를 확인해야 합니다.",
+    }
+    return {
+        "kind": "document_comparison",
+        "group_key": (code, field),
+        "title": titles.get(code, "공개 문서 간 거래 정보 확인"),
+        "description": descriptions.get(code, "두 문서의 관련 내용을 확인해 주세요."),
+        "questions": [] if item.get("questions") else [
+            "두 문서가 같은 기준 기간과 거래 범위를 설명하고 있나요?",
+            "해당 거래가 가맹점의 공급가격, 물류비, 로열티와 관련되어 있나요?",
+        ],
+    }
+
+
+def _structured_comparison_detail(item):
+    code = item.get("comparison_type")
+    field = item.get("field")
+    audit_deals = item.get("audit_deals") or []
+    disclosed = item.get("disclosure_deal") or {}
+    party = disclosed.get("related_party") or next(
+        (deal.get("related_party") for deal in audit_deals if deal.get("related_party")),
+        "확인 필요",
+    )
+    left, right = item.get("audit_value"), item.get("disclosure_value")
+    if code in {"ambiguous_match", "scope_difference"}:
+        # 여러 후보는 개별 항목으로 표현하고 금액을 더하지 않는다.
+        left = "\n".join(
+            f"{deal.get('transaction_type') or '유형 미기재'}: {amount_display(deal)}"
+            for deal in audit_deals
+        )
+        if not left:
+            left = "같은 거래처는 확인됨 · 대응 거래 항목 미확인"
+        right = f"{disclosed.get('transaction_type') or '유형 미기재'}: {disclosed.get('amount') or '금액 미기재'}"
+    elif code == "audit_only_party":
+        right = "제공 자료에서 확인되지 않음"
+    elif code == "disclosure_only_party":
+        left = "추출 결과에서 확인되지 않음"
+    return {
+        "party": party,
+        "label": "거래 유형·금액" if code in {"ambiguous_match", "scope_difference"} else _COMPARISON_FIELD_LABELS.get(field, "거래 정보"),
+        "audit": left or "미기재",
+        "disclosure": right or "미기재",
+        "status": _structured_comparison_meta(item)["title"],
+    }
 
 
 def group_document_findings(findings):
@@ -709,8 +958,10 @@ def group_document_findings(findings):
                 clause_groups[category] = {"kind": "contract_clause_group", "category": category, "items": []}
                 result.append(clause_groups[category])
             clause_groups[category]["items"].append(flag)
-        elif "감사보고서" in issue and "정보공개서" in issue:
-            meta = _comparison_group_meta(issue, evidence)
+        elif flag.get("kind") == "document_comparison" or ("감사보고서" in issue and "정보공개서" in issue):
+            meta = (_structured_comparison_meta(flag)
+                    if flag.get("kind") == "document_comparison"
+                    else _comparison_group_meta(issue, evidence))
             key = meta["group_key"]
             if key not in comparison_groups:
                 comparison_groups[key] = {**meta, "items": []}
@@ -721,8 +972,16 @@ def group_document_findings(findings):
     return result
 
 
+def order_document_findings(groups):
+    """Respect backend priority; retain original order within each rank."""
+    return sorted(groups, key=lambda group: _document_group_priority(group) or 4)
+
+
 def _comparison_detail(item):
     """Read current comparison flags into user-facing structured rows."""
+    if item.get("kind") == "document_comparison":
+        return _structured_comparison_detail(item)
+
     import ast
     import re
 
@@ -791,50 +1050,156 @@ def _comparison_detail(item):
     }
 
 
+def _comparison_question_groups(items, common=()):
+    """Move exact, generated party/type prefixes into a heading, not every question."""
+    grouped = {}
+    for item in items:
+        qs = item.get("questions")
+        if not isinstance(qs, list):
+            continue
+        reference = item.get("disclosure_deal") or next(iter(item.get("audit_deals") or []), {})
+        party = str(reference.get("related_party") or "").strip()
+        label = str(reference.get("transaction_type") or "거래 내용").strip()
+        prefix = f"{party}와의 '{label}' 거래"
+        heading = f"{party} · {label}" if party else ""
+        for q in qs:
+            if not isinstance(q, str) or not q.strip():
+                continue
+            q = q.strip()
+            key = heading
+            if party and q.startswith(prefix + ": "):
+                q = q[len(prefix) + 2:]
+            elif party and q.startswith(prefix + "는 "):
+                q = "이 거래는 " + q[len(prefix) + 2:]
+            elif party and q.startswith(prefix + " "):
+                q = "이 거래 " + q[len(prefix) + 1:]
+            elif party and q.startswith(f"{party}와의 거래"):
+                q = "해당 거래처와의 거래" + q[len(f"{party}와의 거래"):]
+            elif party and q.startswith(f"{party} 거래"):
+                q = "해당 거래처의 거래" + q[len(f"{party} 거래"):]
+            grouped.setdefault(key, []).append(q)
+    if common:
+        grouped.setdefault("", []).extend(q for q in common if isinstance(q, str) and q.strip())
+    return [(heading, list(dict.fromkeys(qs))) for heading, qs in grouped.items() if qs]
+
+
+def _show_comparison_questions(groups):
+    if not groups:
+        return
+    sections = []
+    for heading, qs in groups:
+        title = f'<h4>{escape(heading)}</h4>' if heading else ""
+        sections.append('<div class="fc-question-group">' + title + '<ul>' +
+                        "".join(f'<li>{escape(q)}</li>' for q in qs) + '</ul></div>')
+    st.markdown('<div class="fc-question-box fc-comparison-questions"><h3>본사에 확인해 보세요</h3>' +
+                "".join(sections) + '</div>', unsafe_allow_html=True)
+
+
 def show_document_comparison(group, index):
     items = group["items"]
     title = group.get("title") or "공개 문서 간 거래 정보 비교"
     description = group.get("description") or "추가 확인이 필요한 거래 정보 차이를 정리했습니다."
     parties = []
     rows = []
-    qs = list(group.get("questions") or [])
+    explanations = []
+    impacts = []
+    missing_party = bool(items) and all(
+        item.get("comparison_type") in {"audit_only_party", "disclosure_only_party"} for item in items
+    )
 
     for item in items:
         record = _comparison_detail(item)
         parties.append(record["party"])
-        rows.append({
-            "거래 상대방": record["party"],
-            "비교 항목": record["label"],
-            "감사보고서": record["audit"],
-            "정보공개서": record["disclosure"],
-            "확인 사항": record["status"],
-        })
-        if isinstance(item.get("questions"), list):
-            qs.extend(q for q in item["questions"] if isinstance(q, str) and q.strip())
+        if missing_party:
+            audit_only = item.get("comparison_type") == "audit_only_party"
+            rows.append({
+                "거래 상대방": record["party"],
+                "감사보고서": "추출 결과에서 확인됨" if audit_only else record["audit"],
+                "정보공개서": record["disclosure"] if audit_only else "제공 자료에서 확인됨",
+            })
+        elif item.get("kind") == "document_comparison":
+            rows.append({
+                "거래 상대방": record["party"],
+                "비교 항목": record["label"],
+                "감사보고서": record["audit"],
+                "정보공개서": record["disclosure"],
+            })
+        else:
+            rows.append({
+                "거래 상대방": record["party"], "비교 항목": record["label"],
+                "감사보고서": record["audit"], "정보공개서": record["disclosure"],
+                "확인 사항": record["status"],
+            })
+        if item.get("explanation"):
+            explanations.append(str(item["explanation"]))
+        if item.get("impact"):
+            impacts.append(str(item["impact"]))
 
-    parties = list(dict.fromkeys(p for p in parties if p and p != "확인 필요"))
-    if parties:
-        description += "\n\n대상 거래처: " + ", ".join(parties)
+    if missing_party:
+        # Counterparties are already shown in the table. Present the shared
+        # limitation once instead of repeating the generated sentence per party.
+        source = "제공된 정보공개서 자료" if items[0]["comparison_type"] == "audit_only_party" else "감사보고서 추출 결과"
+        description = f"아래 거래처는 {source}에서 확인하지 못했습니다. 문서의 공개 범위·표기 방식이나 추출 범위 차이일 수 있으며, 실제 거래가 없다는 뜻은 아닙니다."
+    elif explanations:
+        description = "\n\n".join(dict.fromkeys(explanations))
+    else:
+        parties = list(dict.fromkeys(p for p in parties if p and p != "확인 필요"))
+        if parties:
+            description += "\n\n대상 거래처: " + ", ".join(parties)
 
+    # Keep the interpretation together, then show its supporting comparison.
     with st.container(key=f"document_card_{index}", border=True):
-        _finding_heading(index, "문서 비교", title)
+        _finding_heading(index, "문서 비교", title, group)
         plain(description)
-        render_report_table(pd.DataFrame(rows).drop_duplicates())
+        if impacts:
+            st.markdown('<div class="fc-comparison-impact"><h4>가맹점 운영과의 관련성</h4>' +
+                        "".join(f'<p>{escape(impact)}</p>' for impact in dict.fromkeys(impacts)) + '</div>',
+                        unsafe_allow_html=True)
+        st.markdown(_report_table_html(pd.DataFrame(rows).drop_duplicates(), "fc-comparison-table"),
+                    unsafe_allow_html=True)
         st.caption("자동 비교 결과이며 실제 거래의 불일치, 위법성 또는 기업 위험을 확정하지 않습니다.")
-        if qs:
-            questions(list(dict.fromkeys(qs)))
+        _show_comparison_questions(_comparison_question_groups(items, group.get("questions") or []))
         with st.expander("분석 근거 및 문서 원문"):
-            _document_evidence([
-                (
-                    str(item.get("issue") or "거래 정보 확인"),
-                    "\n".join(
-                        dict.fromkeys(
+            entries = []
+            audit_deals = []
+            for item in items:
+                if item.get("kind") == "document_comparison":
+                    # Information disclosure CSV is a supplied summary, not a verbatim PDF quote.
+                    disclosed = item.get("disclosure_deal")
+                    if disclosed:
+                        entries.append(("정보공개서 입력 자료", " · ".join(
+                            str(disclosed.get(key) or "미기재")
+                            for key in ("related_party", "transaction_type", "amount")
+                        )))
+                    audit_deals.extend(item.get("audit_deals") or [])
+                else:
+                    entries.append((
+                        str(item.get("issue") or "거래 정보 확인"),
+                        "\n".join(dict.fromkeys(
                             str(v) for v in (item.get("evidence"), item.get("quote")) if v
-                        )
-                    ),
-                )
-                for item in items
-            ])
+                        )),
+                    ))
+            entries.extend(_audit_evidence_entries(audit_deals))
+            if entries:
+                _document_evidence(list(dict.fromkeys(entries)), audit_deals)
+            else:
+                st.caption("이 비교 결과에 연결된 별도 원문 인용은 없습니다.")
+
+
+def show_document_glossary():
+    """One glossary before terms first appear in section 03."""
+    with st.expander("문서·거래 용어 알아보기"):
+        detail_rows([
+            ("당기 / 전기", "해당 회계기간 / 바로 이전 회계기간"),
+            ("당기말 / 전기말", "해당 회계기간의 마지막 시점 / 바로 이전 회계기간의 마지막 시점"),
+            ("특수관계자", "본사와 지배·지분 관계 등으로 연결된 회사나 사람"),
+            ("지배기업 / 종속기업", "다른 기업을 지배하는 회사 / 다른 기업의 지배를 받는 회사"),
+            ("매출 / 매입", "상품이나 용역을 판매한 거래 / 상품이나 용역 등을 구매한 거래"),
+            ("배당지급 / 배당수취", "주주에게 배당금을 지급함 / 보유한 지분에 대해 배당금을 받음"),
+            ("자금대여", "다른 회사 등에 돈을 빌려주는 거래"),
+            ("매출채권", "상품이나 용역을 판매했지만 아직 받지 못한 대금"),
+            ("로열티", "상표나 브랜드 등을 사용하는 대가로 지급하는 금액"),
+        ])
 
 
 def show_related_party_transactions(flags):
@@ -848,24 +1213,27 @@ def show_related_party_transactions(flags):
     )
 
     plain(
-        "이 표는 공개 문서에서 확인된 본사와 관계회사 간 거래를 먼저 정리한 것입니다. "
-        "거래가 있다는 사실만으로 재무상 위험이나 불공정 거래를 뜻하지는 않습니다. "
-        "다만 이런 거래가 원재료 공급, 필수품목 구매, 물류, 로열티 정산과 연결되면 "
-        "가맹점의 비용 부담이나 운영 조건에 영향을 줄 수 있어 내용을 확인해 볼 필요가 있습니다. "
-        "아래 '주요 확인 사항'은 이 거래 정보 중 문서끼리 차이가 있거나 추가 설명이 필요한 부분을 따로 정리한 영역입니다."
+        "감사보고서 주석에서 자동 추출한 본사와 특수관계자 간 주요 거래 및 잔액입니다. "
+        "전체 거래 목록은 아니며, 거래 자체가 재무 위험이나 불공정 거래를 뜻하지는 않습니다."
     )
 
     rows = []
     for flag in flags:
-        issue = str(flag.get("issue") or "")
-        party = issue.partition(":")[2].strip()
-        evidence = str(flag.get("evidence") or "")
-        details, _, _ = evidence.partition("; 원문:")
-        parts = details.split(" · ", 2)
-        if len(parts) == 3:
-            relationship, transaction_type, amount = parts
+        if flag.get("kind") == "related_party_transaction":
+            party = str(flag.get("related_party") or "")
+            relationship = str(flag.get("relationship") or "")
+            transaction_type = str(flag.get("transaction_type") or "")
+            amount = amount_display(flag)
         else:
-            relationship = transaction_type = amount = ""
+            issue = str(flag.get("issue") or "")
+            party = issue.partition(":")[2].strip()
+            evidence = str(flag.get("evidence") or "")
+            details, _, _ = evidence.partition("; 원문:")
+            parts = details.split(" · ", 2)
+            if len(parts) == 3:
+                relationship, transaction_type, amount = parts
+            else:
+                relationship = transaction_type = amount = ""
         amount_text = amount.strip() or "확인 필요"
         if amount_text == "확인 필요":
             amount_text = "-"
@@ -878,29 +1246,37 @@ def show_related_party_transactions(flags):
 
     render_report_table(pd.DataFrame(rows))
     st.caption(
-        "추출된 금액은 문서 원문의 표기를 사용합니다. 정확한 금액 단위와 거래 기간은 원문에서 확인해 주세요."
+        "금액은 문서 원문 표기입니다. 단위나 기간이 확인되지 않은 항목은 원문에서 확인해 주세요."
     )
 
+    impacts = list(dict.fromkeys(str(flag["impact"]) for flag in flags if flag.get("impact")))
+    if not impacts:
+        impacts = [
+            "본사와 관계회사 간 거래가 가맹점의 공급가격, 필수품목 구매처, 물류비, 로열티 산정과 연결될 수 있습니다.",
+            "실제 가맹점에 적용되는 거래인지 본사에 확인해 주세요.",
+        ]
     st.markdown(
-        '<div class="fc-document-guide">'
-        '<h4>왜 확인하나요?</h4>'
-        '<ul>'
-        '<li>본사와 관계회사 간 거래가 가맹점의 공급가격, 필수품목 구매처, 물류비, 로열티 산정과 연결될 수 있습니다.</li>'
-        '<li>가맹점주 입장에서는 거래 자체보다, 그 결과로 비용 부담이나 운영 조건이 달라지는지 확인하는 것이 중요합니다.</li>'
-        '<li>따라서 본사에 거래의 내용과 가맹점 적용 여부를 함께 설명받아 두는 편이 좋습니다.</li>'
-        '</ul></div>',
+        '<div class="fc-document-guide"><h4>왜 확인하나요?</h4><ul>'
+        + ''.join(f'<li>{escape(impact)}</li>' for impact in impacts)
+        + '</ul></div>',
         unsafe_allow_html=True,
     )
-
     with st.expander("거래 분석 근거 및 문서 원문"):
-        entries = []
+        audit_deals = [flag for flag in flags if flag.get("kind") == "related_party_transaction"]
+        entries = _audit_evidence_entries(audit_deals)
         for flag in flags:
+            if flag.get("kind") == "related_party_transaction":
+                continue
             party = str(flag.get("issue") or "").partition(":")[2].strip()
             evidence = str(flag.get("evidence") or "")
             _, separator, original = evidence.partition("; 원문:")
-            quote = (flag.get("quote") or (original.strip() if separator else evidence) or "자료 확인 필요")
-            entries.append((party or "거래 상대방 확인 필요", str(quote)))
-        _document_evidence(entries)
+            quote = flag.get("quote") or (original.strip() if separator else evidence)
+            if quote:
+                entries.append((party or "거래 상대방 확인 필요", str(quote)))
+        if entries:
+            _document_evidence(list(dict.fromkeys(entries)), audit_deals)
+        else:
+            st.caption("별도로 확인된 원문 인용이 없습니다.")
 
 
 def show_document_finding(flag, index):
@@ -954,7 +1330,7 @@ def show_document_finding(flag, index):
         key=f"document_card_{index}",
         border=True,
     ):
-        _finding_heading(index, category, title)
+        _finding_heading(index, category, title, flag)
         plain(description)
 
         if qs:
@@ -979,7 +1355,9 @@ def show_document_notices(notices):
         issue = str(flag.get("issue") or "")
         evidence = str(flag.get("evidence") or "")
 
-        if issue.startswith("특수관계자 거래 추출 부분 실패"):
+        if flag.get("kind") == "document_notice":
+            messages.append(f"{issue}: {evidence}" if evidence else issue)
+        elif issue.startswith("특수관계자 거래 추출 부분 실패"):
             messages.append(
                 "특수관계자 거래 중 일부 추출 결과의 원문 근거를 확인하지 못했습니다. "
                 + evidence
@@ -1037,7 +1415,73 @@ def show_analysis_warnings(warnings) -> None:
     )
 
 
-def show_diagnosis(diagnosis: dict, available: dict) -> None:
+def contract_history(disclosure, brand: str, year: int) -> pd.DataFrame:
+    """Read up to three consecutive disclosure years, excluding duplicates and missing values."""
+    from franchise_checkup.signals import calc_termination_rate
+
+    columns = ["연도", "연초 가맹점 수", "해지·종료 비율"]
+    required = {"brand", "year", "stores_begin", "contract_terminated", "contract_ended"}
+    if not isinstance(disclosure, pd.DataFrame) or not required.issubset(disclosure.columns):
+        return pd.DataFrame(columns=columns)
+    rows = disclosure.loc[disclosure["brand"].astype(str).str.strip() == brand]
+    years = pd.to_numeric(rows["year"], errors="coerce")
+    result = []
+    for reference in range(int(year) - 2, int(year) + 1):
+        matched = rows.loc[years == reference]
+        counts = {}
+        if len(matched) == 1:
+            for field in ("stores_begin", "contract_terminated", "contract_ended"):
+                value = finite(matched.iloc[0][field])
+                counts[field] = value if value is not None and value >= 0 else None
+        result.append({
+            "연도": str(reference),
+            "연초 가맹점 수": counts.get("stores_begin"),
+            "해지·종료 비율": calc_termination_rate(counts),
+        })
+    return pd.DataFrame(result, columns=columns)
+
+
+def show_contract_history(disclosure, brand: str, year: int) -> None:
+    history = contract_history(disclosure, brand, year)
+    if history.empty or not (
+        history[["연초 가맹점 수", "해지·종료 비율"]].notna().sum(axis=1).gt(0).sum() >= 2
+    ):
+        return
+    import altair as alt
+
+    with st.container(key="contract_history"):
+        st.markdown('<h3 class="fc-h3">최근 3개년 계약 현황</h3>', unsafe_allow_html=True)
+        cols = st.columns(2, gap="medium")
+        for col, metric, unit, color, fmt in [
+            (cols[0], "연초 가맹점 수", "개", "#425a7c", ",.0f"),
+            (cols[1], "해지·종료 비율", "%", "#425a7c", ".2f"),
+        ]:
+            with col:
+                st.markdown(f'<p class="fc-contract-chart-title">{metric} ({unit})</p>', unsafe_allow_html=True)
+                if history[metric].notna().sum() == 0:
+                    st.caption("확인 가능한 자료가 없습니다.")
+                    continue
+                base = alt.Chart(history).encode(
+                    x=alt.X("연도:O", sort=history["연도"].tolist(), title=None,
+                            scale=alt.Scale(domain=history["연도"].tolist()),
+                            axis=alt.Axis(labelAngle=0, grid=False)),
+                    y=alt.Y(f"{metric}:Q", title=None, scale=alt.Scale(zero=True),
+                            axis=alt.Axis(format=fmt)),
+                    tooltip=[alt.Tooltip("연도:O"), alt.Tooltip(f"{metric}:Q", format=fmt)],
+                )
+                bars = base.mark_bar(color=color, size=32, cornerRadiusTopLeft=3, cornerRadiusTopRight=3)
+                labels = base.mark_text(dy=-9, color="#334155", fontSize=12).encode(
+                    text=alt.Text(f"{metric}:Q", format=fmt),
+                )
+                chart = (bars + labels).properties(height=190).configure_view(stroke=None)
+                st.altair_chart(chart, use_container_width=True, theme=None)
+                missing = history.loc[history[metric].isna(), "연도"].tolist()
+                if missing:
+                    st.caption("자료 확인 필요: " + ", ".join(y + "년" for y in missing))
+        st.caption("정보공개서의 연도별 자료입니다. 비율은 폐업률이 아니며, 업종 비교 기준이나 위험 판정을 나타내지 않습니다.")
+
+
+def show_diagnosis(diagnosis: dict, available: dict, disclosure=None) -> None:
     year = diagnosis["year"]
     signals = {x.get("item"): x for x in diagnosis.get("signals", []) if isinstance(x, dict)}
     level = diagnosis.get("overall_level") or diagnosis.get("overall_review_priority") or "자료 확인 필요"
@@ -1085,7 +1529,7 @@ def show_diagnosis(diagnosis: dict, available: dict) -> None:
                 if mapping_diff:
                     render_report_table(pd.DataFrame(mapping_diff, columns=["항목", "부채비율", "영업이익률"]))
                 st.markdown('<h4 class="fc-detail-heading">업종 종합값과 중위수</h4>', unsafe_allow_html=True)
-                detail_rows([("종합값", "업종의 재무제표 합산값으로 계산한 비율입니다. 검토 필요도 판정에 사용합니다."), ("중위수", "개별 기업의 재무비율을 순서대로 나열했을 때 가운데에 해당하는 값입니다. 비교용 참고값입니다.")])
+                detail_rows([("업종 종합값", "업종 내 기업들의 재무제표 항목을 먼저 합산한 뒤 계산한 비율입니다. 예를 들어 부채비율은 업종 전체 부채 합계 ÷ 자기자본 합계 × 100입니다. 기업별 비율의 단순평균은 아니며, 검토 필요도 판정에 사용합니다."), ("중위수", "개별 기업의 재무비율을 순서대로 나열했을 때 가운데에 해당하는 값입니다. 비교용 참고값입니다.")])
                 st.markdown('<h4 class="fc-detail-heading">검토 필요도 판정 기준</h4>', unsafe_allow_html=True)
                 render_report_table(pd.DataFrame([['부채비율','종합값 이하','종합값 초과','—'],['자본잠식','잠식 없음','—','부분·완전잠식'],['영업이익률','비적자 및 종합값 이상','비적자 및 종합값 미만','영업손실']], columns=['지표','낮음','보통','높음']))
                 plain("종합 검토 필요도는 개별 재무 지표의 판정을 종합합니다. 일부 자료가 없더라도 확인된 높음·보통 판정을 유지하며, 자료가 부족하면 낮음으로 추정하지 않습니다. 계약 해지·종료 비율은 판정에서 제외합니다.")
@@ -1098,6 +1542,7 @@ def show_diagnosis(diagnosis: dict, available: dict) -> None:
         for key, title, unit in (("stores_begin","연초 가맹점","개"),("contract_terminated","계약 해지","건"),("contract_ended","계약 종료","건")):
             n = finite(disc.get(key)); values.append((title, f"{n:,.0f}{unit}" if n is not None and n >= 0 else "확인 필요"))
         stat_strip(values)
+        show_contract_history(disclosure, diagnosis.get("brand", ""), year)
         st.markdown('<div class="fc-contract-note"><p><b>산식:</b> (계약 해지 + 종료) ÷ 연초 가맹점 수 × 100</p><p>해지·종료 비율은 폐업률이나 창업 실패율과 동일하지 않으며, 공인 비교 기준이 없어 종합 검토 필요도에 반영하지 않습니다. 계약 해지·종료 사유를 별도로 확인해 주세요.</p></div>', unsafe_allow_html=True)
         if finite(term.get("value", diagnosis.get("termination_rate"))) is None:
             for flag in contract_flags:
@@ -1106,8 +1551,7 @@ def show_diagnosis(diagnosis: dict, available: dict) -> None:
         diagnosis_heading(
             "03",
             "가맹점주가 확인해야 할 사항",
-            "공개 문서를 바탕으로 거래 현황과 추가 확인이 "
-            "필요한 계약 조건을 살펴봅니다.",
+            "계약 조건과 거래 문서의 확인 사항, 특수관계자 거래 현황을 살펴봅니다.",
             target="findings",
         )
 
@@ -1115,8 +1559,9 @@ def show_diagnosis(diagnosis: dict, available: dict) -> None:
             document_flags
         )
 
-        if transactions:
-            show_related_party_transactions(transactions)
+        grouped_findings = order_document_findings(group_document_findings(findings))
+        if transactions or any(group.get("kind") == "document_comparison" for group in grouped_findings):
+            show_document_glossary()
 
         st.markdown(
             '<h3 class="fc-document-group-title">'
@@ -1124,8 +1569,9 @@ def show_diagnosis(diagnosis: dict, available: dict) -> None:
             unsafe_allow_html=True,
         )
 
-        if findings:
-            for i, flag in enumerate(group_document_findings(findings), 1):
+        plain("계약 조항과 공개 문서 비교 결과를 확인 순서대로 정리했습니다. 확인 순서는 위험 등급이나 계약의 위법성 판정이 아닙니다.")
+        if grouped_findings:
+            for i, flag in enumerate(grouped_findings, 1):
                 if flag.get("kind") == "document_comparison":
                     show_document_comparison(flag, i)
                 elif flag.get("kind") == "contract_clause_group":
@@ -1138,12 +1584,21 @@ def show_diagnosis(diagnosis: dict, available: dict) -> None:
                 "계약이나 거래에 문제가 없음을 의미하지는 않습니다."
             )
 
-        show_document_notices(notices)
+        if transactions:
+            show_related_party_transactions(transactions)
 
         questions([
             "최신 재무자료와 정보공개서를 확인했나요?",
             "계약 해지·종료 사유와 갱신 조건을 확인했나요?",
         ], "공통 확인 질문")
+
+        show_document_notices(notices)
+        if available["diagnosis"] and state_ops.diagnosis_needs_retry(diagnosis):
+            with st.expander("문서 분석 다시 시도"):
+                st.caption("일부 문서 분석에 실패한 경우 브랜드 진단을 다시 실행할 수 있습니다. 다시 분석해도 모든 항목이 추출된다는 보장은 없으며, 기존 맞춤 보고서는 다시 생성해야 합니다.")
+                if st.button("다시 분석", key="ui_retry_document_analysis"):
+                    state_ops.invalidate_diagnosis(st.session_state)
+                    st.rerun()
     with st.container(key="diagnosis_sources"):
         diagnosis_heading("04", "자료 출처와 분석 범위", "보고서에 사용된 자료와 기준을 한곳에서 확인합니다.", target="sources")
         with st.container(key="diagnosis_source_body"):
@@ -1192,6 +1647,30 @@ def stat_strip(values):
     st.markdown('<div class="fc-stat-strip">' + ''.join(f'<div><small>{escape(k)}</small><strong>{escape(v)}</strong></div>' for k,v in values) + '</div>', unsafe_allow_html=True)
 
 
+def parse_amount_input(value: str) -> int | None:
+    """Whole man-won inputs only; do not silently treat invalid input as zero."""
+    text = str(value).strip()
+    if not re.fullmatch(r"-?(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)", text):
+        return None
+    return max(0, int(text.replace(",", "")))
+
+
+def normalize_amount_widget(key: str) -> None:
+    value = parse_amount_input(st.session_state[key])
+    if value is not None:
+        normalized = f"{value:,}"
+        if st.session_state[key] != normalized:
+            st.session_state[key] = normalized
+
+
+def initial_amount_text(value) -> str:
+    number = finite(value)
+    if number is None or number < 0:
+        return "0"
+    # Preserve an old fractional value as invalid text rather than rounding it silently.
+    return f"{int(number):,}" if number.is_integer() else str(number)
+
+
 def investment_inputs(backend: Backend, tables: dict, brand: str):
     ss = st.session_state
     regions = backend.regions(tables)
@@ -1203,36 +1682,49 @@ def investment_inputs(backend: Backend, tables: dict, brand: str):
     if previous.get("brand") != brand:
         previous = {}
     # Keep model state separate from temporary Streamlit widget keys (widget cleanup on navigation).
-    defaults = {"region": previous.get("region", regions[0]), "deposit": previous.get("deposit", 0.0), "key_money": previous.get("key_money", 0.0), "loan_amount": previous.get("loan_amount", 0.0), "loan_rate": previous.get("loan_rate", 0.0)}
+    default_region = "서울특별시" if "서울특별시" in regions else regions[0]
+    defaults = {"region": previous.get("region", default_region), "deposit": previous.get("deposit", 0.0), "key_money": previous.get("key_money", 0.0), "loan_amount": previous.get("loan_amount", 0.0), "loan_rate": previous.get("loan_rate", 0.0)}
     brand_key = hashlib.sha256(brand.encode()).hexdigest()[:12]
     def key(field):
         return f"ui_invest_{brand_key}_{field}"
     if defaults["region"] not in regions:
-        defaults["region"] = regions[0]
+        defaults["region"] = default_region
     if key("region") not in ss or ss[key("region")] not in regions:
         ss[key("region")] = defaults["region"]
-    for field in ("deposit", "key_money", "loan_amount", "loan_rate"):
-        if key(field) not in ss:
-            ss[key(field)] = max(0.0, float(defaults[field]))
-        elif isinstance(ss[key(field)], (int, float)) and ss[key(field)] < 0:
-            # 이전 실행이나 외부 상태 주입으로 음수가 남아 있어도 최소값 계약을 지킨다.
-            ss[key(field)] = 0.0
+    amount_fields = ("deposit", "key_money", "loan_amount")
+    for field in amount_fields:
+        widget_key = key(field + "_text")
+        if widget_key not in ss:
+            ss[widget_key] = initial_amount_text(defaults[field])
+        else:
+            normalize_amount_widget(widget_key)
+    if key("loan_rate") not in ss:
+        ss[key("loan_rate")] = max(0.0, finite(defaults["loan_rate"]) or 0.0)
+    elif isinstance(ss[key("loan_rate")], (int, float)) and ss[key("loan_rate")] < 0:
+        ss[key("loan_rate")] = 0.0
     error_slots = {}
     with st.container(border=True):
         st.caption("금액 단위: 만원 · 금리: 연 % · 신규 창업 가정")
         region = st.selectbox("창업 예정 지역 (시도)", regions, key=key("region"))
         error_slots["region"] = st.empty()
-        cols = st.columns(2, gap="medium")
         values = {}
-        for col, field, label in [(cols[0], "deposit", "임차 보증금 (만원)"), (cols[1], "key_money", "영업 권리금 (만원)"), (cols[0], "loan_amount", "창업 대출금 (만원)"), (cols[1], "loan_rate", "대출 금리 (연 %)")]:
-            with col:
-                values[field] = st.number_input(
-                    label,
-                    min_value=0.0,
-                    step=0.1 if field == "loan_rate" else 100.0,
-                    key=key(field),
+        with st.container(key="investment_amounts"):
+            cols = st.columns(4, gap="small")
+            for col, field, label in zip(cols[:3], amount_fields, (
+                "임차 보증금 (만원)", "영업 권리금 (만원)", "창업 대출금 (만원)",
+            )):
+                with col:
+                    widget_key = key(field + "_text")
+                    text = st.text_input(label, key=widget_key, max_chars=24,
+                                         on_change=normalize_amount_widget, args=(widget_key,))
+                    values[field] = parse_amount_input(text)
+                    error_slots[field] = st.empty()
+            with cols[3]:
+                values["loan_rate"] = st.number_input(
+                    "대출 금리 (연 %)", min_value=0.0, step=0.1,
+                    format="%.2f", key=key("loan_rate"),
                 )
-                error_slots[field] = st.empty()
+                error_slots["loan_rate"] = st.empty()
         if all(value == 0 for value in values.values()):
             st.markdown(
                 '<div class="fc-default-investment-notice">'
@@ -1271,35 +1763,105 @@ def show_simulation(result: dict) -> None:
         name = row["scenario"]
         scenario = name
         months = finite(row["payback_months"])
-        status = STATUS_LABELS.get(row.get("status"), "자료 확인 필요")
-        label = f"{months:,.1f}개월" if months is not None and months >= 0 else "회수 불가" if row.get("status") == "unrecoverable" else "자료 확인 필요"
+        status_key = row.get("status")
+        status = STATUS_LABELS.get(status_key, "자료 확인 필요")
+        status_tone = {"recoverable": "within", "long_term": "long-term", "unrecoverable": "unrecoverable"}.get(status_key, "unknown")
+        label = "회수 불가" if status_key == "unrecoverable" else f"{months:,.1f}개월" if months is not None and months >= 0 else "자료 확인 필요"
         assumption = scenarios.get(name, {})
         factor, margin = finite(assumption.get("sales_factor")), finite(assumption.get("margin"))
         assumptions = f"매출 {format_percent(100*factor)} · 순이익률 {format_percent(100*margin)}" if factor is not None and margin is not None else "계산 가정 확인 필요"
-        cards.append(f'<article class="fc-sim-card"><h3>{escape(scenario)} 시나리오</h3><strong class="fc-sim-months">{escape(label)}</strong><p class="fc-sim-assumption">{escape(assumptions)}</p><p class="fc-sim-profit">월 예상 순이익 <strong>{escape(format_money(row["monthly_net_profit"]))}</strong></p><p class="fc-sim-status">{escape(status)}</p></article>')
-        chart_rows.append((name, months, label))
+        cards.append(f'<article class="fc-sim-card is-{status_tone}"><h3>{escape(scenario)} 시나리오</h3><strong class="fc-sim-months">{escape(label)}</strong><p class="fc-sim-assumption">{escape(assumptions)}</p><p class="fc-sim-profit">월 예상 순이익 <strong>{escape(format_money(row["monthly_net_profit"]))}</strong></p><p class="fc-sim-status">{escape(status)}</p></article>')
+        chart_rows.append((name, months, label, row.get("status")))
     st.markdown('<div class="fc-sim-cards">' + ''.join(cards) + '</div>', unsafe_allow_html=True)
-    valid_months = [m for _, m, _ in chart_rows if m is not None and m >= 0]
+    valid_months = [m for _, m, _, status in chart_rows
+                    if m is not None and m >= 0 and status != "unrecoverable"]
     if valid_months:
         import altair as alt
-        chart_data = pd.DataFrame([
-            {"시나리오": name, "회수 기간": months, "표시": label}
-            for name, months, label in chart_rows if months is not None and months >= 0
-        ])
-        scale_max = max(float(UNCERTAIN_MONTHS), *valid_months) * 1.30
         with st.container(key="simulation_chart", border=True):
             st.markdown('<h3 class="fc-h3">예상 회수 기간 비교</h3>', unsafe_allow_html=True)
-            st.caption("단위: 개월 · 회수 불가 시나리오는 막대를 표시하지 않습니다.")
+            chart_view = st.radio(
+                "회수 기간 표시 범위",
+                (f"{UNCERTAIN_MONTHS}개월 기준", "전체 기간"),
+                horizontal=True, label_visibility="collapsed", key="ui_payback_chart_view",
+            )
+            full_range = chart_view == "전체 기간"
+            # Display length changes with the view, not the underlying result.
+            # Unrecoverable scenarios always remain text-only rows.
+            plot_rows = []
+            for name, months, label, status in chart_rows:
+                bar_length = (
+                    (months if full_range else min(months, UNCERTAIN_MONTHS))
+                    if months is not None and months >= 0 and status != "unrecoverable"
+                    else None
+                )
+                plot_rows.append({
+                    "시나리오": name,
+                    "회수 기간": months,
+                    "막대 길이": bar_length,
+                    "표시 위치": bar_length if bar_length is not None else 0,
+                    "표시": ("회수 불가" if status == "unrecoverable" else
+                             f"{label} · 초과" if status == "long_term" else label),
+                    "회수 판단": STATUS_LABELS.get(status, "자료 확인 필요"),
+                    "기준선": UNCERTAIN_MONTHS,
+                })
+            chart_data = pd.DataFrame(plot_rows)
+            # Reserve room for labels beyond the longest visible bar.
+            scale_max = max(UNCERTAIN_MONTHS, *valid_months) * 1.65 if full_range else float(UNCERTAIN_MONTHS) * 1.65
+            scale = alt.Scale(domain=[0, scale_max], nice=False)
+            axis = alt.Axis(
+                grid=False, domain=False, tickSize=3,
+                **({"tickCount": 4, "format": ",.0f"} if full_range else
+                   {"values": [0, UNCERTAIN_MONTHS / 3, UNCERTAIN_MONTHS * 2 / 3, UNCERTAIN_MONTHS]}),
+            )
+            if full_range:
+                st.caption(
+                    f"단위: 개월 · 점선은 {UNCERTAIN_MONTHS}개월 기준입니다. "
+                    "막대는 계산된 전체 회수 기간을 나타내며, 황갈색은 기준 초과입니다. "
+                    "회수 불가는 막대를 표시하지 않습니다."
+                )
+            else:
+                st.caption(
+                    f"단위: 개월 · 점선은 {UNCERTAIN_MONTHS}개월 기준입니다. "
+                    "황갈색 화살표는 기준 초과를 뜻하며, 옆의 숫자는 계산된 예상 회수 기간입니다. "
+                    "초과 기간의 차이는 전체 기간 보기에서 확인할 수 있습니다. "
+                    "회수 불가는 막대를 표시하지 않습니다."
+                )
             base = alt.Chart(chart_data).encode(
                 y=alt.Y("시나리오:N", sort=["보수", "평균", "낙관"], title=None,
                         axis=alt.Axis(labelAngle=0, labelPadding=10, ticks=False, domain=False)),
-                x=alt.X("회수 기간:Q", title=None, scale=alt.Scale(domain=[0, scale_max]),
-                        axis=None),
             )
-            bars = base.mark_bar(color="#315c88", size=18, cornerRadiusEnd=3).encode(
-                tooltip=[alt.Tooltip("시나리오:N"), alt.Tooltip("회수 기간:Q", title="회수 기간 (개월)", format=".1f")])
-            labels = base.mark_text(align="left", dx=8, color="#334155", fontSize=13).encode(text="표시:N")
-            chart = (bars + labels).properties(height=max(65, len(chart_data) * 42)).configure_view(stroke=None)
+            # Preserve the backend's unrounded 60-month classification.
+            bars = base.transform_filter("isValid(datum['막대 길이'])").mark_bar(
+                size=18, cornerRadiusEnd=3
+            ).encode(
+                x=alt.X("막대 길이:Q", title=None, scale=scale, axis=axis),
+                color=alt.condition(
+                    alt.FieldEqualPredicate(field="회수 판단", equal=STATUS_LABELS["long_term"]),
+                    alt.value("#a07840"), alt.value("#315c88"),
+                ),
+                tooltip=[alt.Tooltip("시나리오:N"),
+                         alt.Tooltip("회수 기간:Q", title="예상 회수 기간 (개월)", format=",.1f"),
+                         alt.Tooltip("회수 판단:N")])
+            threshold_line = alt.Chart(chart_data).transform_aggregate(
+                count="count()", groupby=["기준선"]
+            ).mark_rule(color="#64748b", strokeDash=[4, 4], strokeWidth=1.2).encode(
+                x=alt.X("기준선:Q", title=None, scale=scale, axis=axis)
+            )
+            overflow = base.transform_filter(
+                alt.FieldEqualPredicate(field="회수 판단", equal=STATUS_LABELS["long_term"])
+            ).mark_point(shape="triangle-right", filled=True, color="#a07840", size=125).encode(
+                x=alt.X("기준선:Q", title=None, scale=scale, axis=axis),
+            )
+            labels = base.mark_text(align="left", dx=14, color="#334155", fontSize=13).encode(
+                x=alt.X("표시 위치:Q", title=None, scale=scale, axis=axis),
+                text="표시:N",
+            )
+            layers = bars + threshold_line
+            if not full_range:
+                layers = layers + overflow
+            chart = (layers + labels).properties(
+                height=max(65, len(chart_data) * 42)
+            ).configure_view(stroke=None)
             st.altair_chart(chart, use_container_width=True, theme=None)
     else:
         st.info("표시 가능한 회수 기간이 없습니다. 회수 불가 결과는 0개월로 표시하지 않습니다.")
@@ -1320,7 +1882,7 @@ def show_simulation(result: dict) -> None:
                           STATUS_LABELS.get(row.get("status"), "자료 확인 필요")])
         render_report_table(pd.DataFrame(table, columns=["시나리오", "기준 매출 대비", "순이익률 가정", "월 예상 순이익", "예상 회수 기간", "회수 판단"]))
         st.markdown('<div class="fc-sim-notes"><p>위 매출 배율과 순이익률은 실제 업종 평균이나 개별 점포의 예상 수익률이 아니라 프로젝트 팀이 설정한 가정값입니다.</p><p>총 투자금은 기본 창업비용, 보증금, 권리금의 합입니다. 월 이자를 비용으로 반영하며 대출 원금 상환 일정은 포함하지 않습니다. 세금 등 실제 영업 조건과 다를 수 있습니다.</p>'
-                    f'<p>{UNCERTAIN_MONTHS}개월 초과 기준은 프로젝트 내부 참고 규칙이며 투자 성공 가능성을 의미하지 않습니다.</p></div>', unsafe_allow_html=True)
+                    f'<p>월 순이익이 양수이면 총 투자금을 월 순이익으로 나누어 회수 기간을 계산합니다. {UNCERTAIN_MONTHS}개월을 초과하면 회수 불확실로 분류하지만 계산값은 표시합니다. 월 순이익이 0 이하이면 회수 기간을 계산할 수 없어 회수 불가로 표시합니다. {UNCERTAIN_MONTHS}개월 기준은 프로젝트 내부 참고 규칙이며 투자 성공 가능성을 의미하지 않습니다.</p></div>', unsafe_allow_html=True)
 
 
 def report_button(backend, available):
@@ -1336,14 +1898,42 @@ def report_button(backend, available):
         st.rerun()
 
 
+def personal_evidence_item_html(evidence: str) -> str:
+    """Render original quotations separately without rewriting their contents."""
+    # Only the explicit quote delimiters emitted by the document backend are
+    # recognized. Slashes can separate periods or be part of a source quotation.
+    positions = [(evidence.find(marker), marker) for marker in ("; 원문:", "; 원문 인용:")]
+    matches = [(pos, marker) for pos, marker in positions if pos >= 0]
+    if not matches:
+        return f'<li>{escape(evidence)}</li>'
+    pos, marker = min(matches)
+    detail = evidence[:pos].rstrip()
+    quote = evidence[pos + len(marker):].strip()
+    if not detail or not quote:
+        return f'<li>{escape(evidence)}</li>'
+    return (
+        f'<li>{escape(detail)}'
+        f'<span class="fc-personal-evidence-quote">{escape(marker.lstrip("; "))} {escape(quote)}</span></li>'
+    )
+
+
 def show_report(backend: Backend, available: dict) -> None:
     ss = st.session_state
     report = ss["report_result"]
-    if ss["report_error"]:
+    retry = ss["report_status"] in ("fallback", "error")
+    if retry:
+        with st.container(key="report_retry"):
+            message_col, button_col = st.columns([5, 2], vertical_alignment="center")
+            with message_col:
+                st.warning(ss["report_error"] or "보고서를 다시 생성할 수 있습니다.")
+            with button_col:
+                report_button(backend, available)
+    elif ss["report_error"]:
         st.warning(ss["report_error"])
     if report is None:
-        st.info("현재 투자 조건의 보고서를 아직 생성하지 않았습니다.")
-        report_button(backend, available)
+        if not retry:
+            st.info("현재 투자 조건의 보고서를 아직 생성하지 않았습니다.")
+            report_button(backend, available)
         return
     raw = ss["user_input"] or {}
     with st.container(key="report_inputs"):
@@ -1377,7 +1967,7 @@ def show_report(backend: Backend, available: dict) -> None:
         st.info("반환된 개별 검토 사항이 없습니다. 투자 안전성을 의미하지 않습니다.")
     for i, item in enumerate(items):
         with st.container(key=f"personal_item_{i}"):
-            evidence_html = ''.join(f'<li>{escape(evidence)}</li>' for evidence in state_ops.report_evidence_lines(item))
+            evidence_html = ''.join(personal_evidence_item_html(evidence) for evidence in state_ops.report_evidence_lines(item))
             st.markdown(
                 f'<div class="fc-personal-heading" id="personal-item-{i}">'
                 f'<span class="fc-personal-number">{i+1:02}</span>'
@@ -1390,8 +1980,6 @@ def show_report(backend: Backend, available: dict) -> None:
             )
             questions(item["questions"], "창업 전에 확인해 보세요")
     st.markdown(f'<p class="fc-personal-disclaimer">{escape(report["disclaimer"])}</p>', unsafe_allow_html=True)
-    if ss["report_status"] == "fallback":
-        report_button(backend, available)
 
 
 def set_investment_view(view):
@@ -1404,7 +1992,7 @@ def investment_page(backend, tables, diagnosis, available):
     ss = st.session_state
     with st.container(key="investment_page"):
         with st.container(key="investment_subnav"):
-            cols = st.columns([1,1,2])
+            cols = st.columns(2, gap="small")
             for col, view, label in zip(cols, ("simulation","report"), ("투자 시뮬레이션","AI 맞춤 보고서")):
                 with col:
                     st.button(label, key=f"ui_invest_view_{view}", type="primary" if ss["investment_view"] == view else "secondary", on_click=set_investment_view, args=(view,), use_container_width=True)
@@ -1452,7 +2040,10 @@ def investment_page(backend, tables, diagnosis, available):
                 else:
                     data_messages.append(str(message))
             for field, messages in input_messages.items():
-                error_slots[field].error(" · ".join(messages))
+                if field in ("deposit", "key_money", "loan_amount") and raw.get(field) is None:
+                    error_slots[field].error("0 이상의 정수 금액을 입력해 주세요.")
+                else:
+                    error_slots[field].error(" · ".join(messages))
             if data_messages:
                 st.warning("자료가 부족해 계산할 수 없어요.")
                 for message in data_messages:
@@ -1476,18 +2067,16 @@ def main() -> None:
     st.session_state.setdefault("investment_view", "simulation")
     ss = st.session_state
     backend = Backend.from_env()
-    # Prevent reuse across a developer switching preview/real mode.
-    data_context = (backend.preview, os.getenv("FRANCHISE_DATA_DIR", "").strip())
+    from llm_client import USE_MOCK
+    # Cached results belong to the current data source and analysis settings.
+    data_context = (backend.preview, os.getenv("FRANCHISE_DATA_DIR", "").strip(),
+                    USE_MOCK, os.getenv("ANTHROPIC_MODEL", "claude-haiku-5-5").strip())
     if ss.get("backend_context") != data_context:
         reset_data()
         ss["backend_context"] = data_context
-    st.markdown(
-        '<div class="fc-header"><span class="fc-logo">'
-        '<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" '
-        'stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">'
-        '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg></span>'
-        '<strong>프랜차이즈 건강검진</strong></div>', unsafe_allow_html=True,
-    )
+    with st.container(key="home_masthead"):
+        st.button("프랜차이즈 건강검진", key="ui_logo_home", on_click=go,
+                  args=("explore",), help="브랜드 목록으로 이동")
     is_home = ss["current_view"] == "explore" or not ss["selected_brand"]
     page = st.empty()
     # On a pending brand analysis replace the previous page as one element,
@@ -1496,7 +2085,9 @@ def main() -> None:
         available = backend.available()
         prepare = available["simulation"] and ss["simulation_prepared_brand"] != ss["selected_brand"]
         diagnose = available["diagnosis"] and ss["diagnosis_brand"] != ss["selected_brand"]
-        if prepare or diagnose:
+        if diagnose and state_ops.restore_cached_diagnosis(ss):
+            diagnose = False
+        if diagnose or (prepare and ss["brand_diagnosis"] is None):
             page.markdown(
                 '<section class="fc-loading-page" role="status" aria-live="polite">'
                 '<span class="fc-loading-ring" aria-hidden="true"></span>'
@@ -1505,6 +2096,7 @@ def main() -> None:
                 '<p>재무 상태와 계약 현황, 문서 확인 사항을 정리하고 있어요.</p></section>',
                 unsafe_allow_html=True,
             )
+        if prepare or diagnose:
             # Backend is newly constructed on every rerun; restore loaded references.
             backend.tables = ss["tables"]
             backend.benchmarks = ss.get("benchmark_tables")
@@ -1529,7 +2121,6 @@ def main() -> None:
                 if backend.preview:
                     st.caption("UI PREVIEW · 가상 브랜드·수치·문서·보고서를 표시합니다.")
                 else:
-                    from llm_client import USE_MOCK
                     if USE_MOCK:
                         st.caption("[MOCK] 문서 분석 및 AI 해설은 데모 모드입니다.")
                 if ss["current_view"] == "simulation" and available["simulation"]:
@@ -1537,11 +2128,11 @@ def main() -> None:
                 elif diagnosis is None:
                     st.error(ss["diagnosis_error"] or "현재 브랜드 진단을 이용할 수 없습니다.")
                     if available["diagnosis"] and st.button("브랜드 진단 다시 시도", key="ui_retry_diagnosis"):
-                        ss["diagnosis_brand"] = None
+                        state_ops.invalidate_diagnosis(ss)
                         st.rerun()
                 elif ss["current_view"] == "diagnosis":
                     with st.container(key="diagnosis_page"):
-                        show_diagnosis(diagnosis, available)
+                        show_diagnosis(diagnosis, available, tables.get("franchise_disclosure.csv"))
                 st.divider()
                 st.caption(DISCLAIMER)
     scroll_top_if_requested()

@@ -206,7 +206,7 @@ def test_document_extraction_exceptions_are_logged_and_reported_independently(
 
 
 @pytest.mark.parametrize("status", ["token_limit", "llm_error", "parse_error", "validation_error"])
-def test_document_extraction_status_is_not_exposed_to_users(status):
+def test_document_extraction_status_is_not_exposed_to_users(status, monkeypatch):
     audit_flags = _audit_review_flags(
         "원문",
         {},
@@ -220,9 +220,18 @@ def test_document_extraction_status_is_not_exposed_to_users(status):
         lambda _prompt: "{}",
     )
 
-    displayed = str(audit_flags + clause_flags)
+    # Machine-readable status is retained internally, not in public notices.
+    from franchise_checkup import app
+    from franchise_checkup.llm_tasks import _personal_report_review_flags
+    flags = audit_flags + clause_flags
+    assert all(flag["status"] == status for flag in flags)
+    rendered = []
+    monkeypatch.setattr(app.st, "markdown", lambda html, **kwargs: rendered.append(html))
+    app.show_document_notices(flags)
+    displayed = "\n".join(rendered)
     assert status not in displayed
     assert "원문을 직접 확인해 주세요" in displayed
+    assert status not in str(_personal_report_review_flags(flags))
 
 
 def test_cross_check_exception_is_logged_and_returned_as_actionable_flag(caplog):

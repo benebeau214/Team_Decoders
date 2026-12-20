@@ -3,6 +3,9 @@ import re
 from collections.abc import Mapping
 from decimal import Decimal
 
+from franchise_checkup.audit_table import AUDIT_CONTEXT_FIELDS, amount_display
+from franchise_checkup.document_guidance import comparison_guidance, possible_scope_candidates
+
 
 def _numeric_or_none(row: dict, key: str) -> int | float | None:
     """row[key]가 유효한 숫자면 그대로, 아니면(누락·문자열·NaN) None을 반환합니다."""
@@ -251,12 +254,12 @@ def _judge_debt_ratio(
     if debt_ratio <= aggregate:
         return (
             REVIEW_LOW,
-            f"부채비율 {_fmt_pct(debt_ratio)}이 업종 종합값 {_fmt_pct(aggregate)} 이하입니다.",
+            f"부채비율은 {_fmt_pct(debt_ratio)}로, 업종 종합값 {_fmt_pct(aggregate)} 이하입니다.",
         )
     # 상대 비교만으로는 '높음'을 부여하지 않는다.
     return (
         REVIEW_MEDIUM,
-        f"부채비율 {_fmt_pct(debt_ratio)}이 업종 종합값 {_fmt_pct(aggregate)}을 초과합니다.",
+        f"부채비율은 {_fmt_pct(debt_ratio)}로, 업종 종합값 {_fmt_pct(aggregate)}보다 높습니다.",
     )
 
 
@@ -271,11 +274,11 @@ def _judge_op_margin(op_margin: float | None, aggregate: float | None) -> tuple[
     if op_margin >= aggregate:
         return (
             REVIEW_LOW,
-            f"영업이익률 {_fmt_pct(op_margin)}이 업종 종합값 {_fmt_pct(aggregate)} 이상입니다.",
+            f"영업이익률은 {_fmt_pct(op_margin)}로, 업종 종합값 {_fmt_pct(aggregate)} 이상입니다.",
         )
     return (
         REVIEW_MEDIUM,
-        f"영업이익률 {_fmt_pct(op_margin)}이 업종 종합값 {_fmt_pct(aggregate)} 미만입니다.",
+        f"영업이익률은 {_fmt_pct(op_margin)}로, 업종 종합값 {_fmt_pct(aggregate)} 미만입니다.",
     )
 
 
@@ -397,22 +400,63 @@ def _is_not_comparable(value: str) -> bool:
 
 def _normalized_amount(value: str):
     compact = re.sub(r"\s+", "", value)
-    match = re.fullmatch(r"([+-]?(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)(?:\.[0-9]+)?)(원|만원|백만원|억원)", compact)
+    match = re.fullmatch(r"([+-]?(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)(?:\.[0-9]+)?)(원|천원|만원|백만원|억원)", compact)
     if match:
-        scales = {"원": 1, "만원": 10000, "백만원": 1000000, "억원": 100000000}
+        scales = {"원": 1, "천원": 1000, "만원": 10000, "백만원": 1000000, "억원": 100000000}
         return Decimal(match[1].replace(",", "")) * scales[match[2]]
     return _normalized(value)
 
 
+_DEAL_FIELD_LABELS = {
+    "related_party": "거래 상대방",
+    "relationship": "관계",
+    "transaction_type": "거래 유형",
+    "amount": "금액(원문 표기)",
+}
+
+
 def _describe_deal(deal: Mapping[str, str]) -> str:
-    fields = ("related_party", "relationship", "transaction_type", "amount")
-    return ", ".join(f"{field}={deal.get(field, '')!r}" for field in fields)
+    """이전 문자열 소비자(맞춤 보고서 포함)를 위한 사람이 읽을 수 있는 근거."""
+    return " · ".join(
+        f"{label}: {amount_display(deal) if field == 'amount' else deal.get(field) or '미기재'}"
+        for field, label in _DEAL_FIELD_LABELS.items()
+    )
+
+
+def _deal_snapshot(deal: Mapping[str, str]) -> dict:
+    # 비교에 실제로 사용한 값과 원문만 반환한다. 다른 CSV 열은 복사하지 않는다.
+    return {
+        **{field: deal.get(field, "") for field in (*_DEAL_FIELD_LABELS, "quote")},
+        **{field: deal[field] for field in AUDIT_CONTEXT_FIELDS if field in deal},
+    }
+
+
+def _comparison_flag(
+    issue: str, evidence: str, comparison_type: str, *,
+    audit_deals=(), disclosure_deal=None, field="related_party",
+    audit_value=None, disclosure_value=None,
+) -> dict:
+    return {
+        "kind": "document_comparison",
+        "comparison_type": comparison_type,
+        "issue": issue,
+        "evidence": evidence,
+        "field": field,
+        "audit_deals": [_deal_snapshot(deal) for deal in audit_deals],
+        "disclosure_deal": (
+            _deal_snapshot(disclosure_deal) if disclosure_deal is not None else None
+        ),
+        "audit_value": audit_value,
+        "disclosure_value": disclosure_value,
+        **comparison_guidance(comparison_type, field, audit_deals, disclosure_deal,
+                              audit_value, disclosure_value),
+    }
 
 
 def _cross_check_document_row(
     deals: list[dict[str, str]],
     disc_row: dict[str, str],
-) -> list[dict[str, str]]:
+) -> list[dict]:
     """감사보고서 거래와 정보공개서 행의 거래처·관계·유형·금액을 비교한다."""
     if not isinstance(deals, list):
         raise TypeError("deals는 거래 항목의 list여야 합니다.")
@@ -441,11 +485,15 @@ def _cross_check_document_row(
     ):
         return []
 
-    issues: list[dict[str, str]] = []
+    issues: list[dict] = []
     for field in ("related_party", "relationship", "transaction_type", "amount"):
         if not _normalized(disc_row.get(field, "")):
-            issues.append({"issue": f"정보공개서의 {field} 값이 누락되었습니다.",
-                           "evidence": _describe_deal(disc_row)})
+            issues.append(_comparison_flag(
+                f"정보공개서의 {_DEAL_FIELD_LABELS[field]} 값이 누락되었습니다.",
+                _describe_deal(disc_row), "missing_disclosure_field",
+                disclosure_deal=disc_row, field=field,
+                disclosure_value=disc_row.get(field, ""),
+            ))
     if issues:
         return issues
 
@@ -469,52 +517,95 @@ def _cross_check_document_row(
                 f"정보공개서: {_describe_deal(disc_row)}; "
                 f"감사보고서 거래처: {audited_parties}"
             )
-        return [{"issue": issue, "evidence": evidence}]
+        return [_comparison_flag(
+            issue, evidence, "disclosure_only_party",
+            disclosure_deal=disc_row, disclosure_value=disclosure_party,
+        )]
 
     same_type = [deal for deal in matching_deals
                  if _normalized(deal.get("transaction_type", ""))
                  == _normalized(disc_row["transaction_type"])]
-    if same_type:
-        matching_deals = same_type
+    matching_deals = same_type or possible_scope_candidates(matching_deals, disc_row)
     if len(matching_deals) > 1:
-        return [{"issue": "동일 거래처의 비교 대상이 여러 건이므로 개별 거래 또는 합계 기준 확인이 필요합니다.",
-                 "evidence": "; ".join(_describe_deal(deal) for deal in matching_deals)}]
+        return [_comparison_flag(
+            "동일 거래처의 비교 후보가 여러 건이므로 거래 유형과 비교 범위를 확인해야 합니다.",
+            "정보공개서: " + _describe_deal(disc_row)
+            + "; 감사보고서 관련 가능성 있는 항목: " + "; ".join(_describe_deal(deal) for deal in matching_deals),
+            "ambiguous_match", audit_deals=matching_deals, disclosure_deal=disc_row,
+            field="transaction_type",
+        )]
+
+    # A common counterparty does not establish that the disclosed transaction
+    # and the audit account describe the same economic activity.
+    if not same_type:
+        audit_evidence = ("; ".join(_describe_deal(deal) for deal in matching_deals)
+                          or "같은 거래처는 확인했으나 대응 거래 항목 미확인")
+        return [_comparison_flag(
+            "거래 유형 또는 공시 범위가 달라 직접 비교할 수 없습니다.",
+            f"정보공개서: {_describe_deal(disc_row)}; 감사보고서: {audit_evidence}. "
+            "거래 유형이 동일한지 확인하기 전에는 금액 차이를 판정하지 않습니다.",
+            "scope_difference", audit_deals=matching_deals, disclosure_deal=disc_row,
+            field="transaction_type",
+            audit_value=matching_deals[0].get("transaction_type", "") if matching_deals else "",
+            disclosure_value=disc_row["transaction_type"],
+        )]
 
     for deal in matching_deals:
         for field, label in _COMPARISON_FIELDS:
             audited_value = deal.get(field, "")
             disclosed_value = disc_row.get(field, "")
             if not _normalized(audited_value):
-                issues.append({"issue": f"감사보고서의 {label} 값이 누락되었습니다.",
-                               "evidence": _describe_deal(deal)})
+                issues.append(_comparison_flag(
+                    f"감사보고서의 {label} 값이 누락되었습니다.",
+                    _describe_deal(deal), "missing_audit_field",
+                    audit_deals=[deal], disclosure_deal=disc_row, field=field,
+                    audit_value=audited_value, disclosure_value=disclosed_value,
+                ))
                 continue
             if _is_not_comparable(disclosed_value) or _is_not_comparable(audited_value):
-                issues.append({
-                    "issue": f"{disclosure_party!r} 거래의 {label}은 두 문서에서 직접 비교할 수 없습니다.",
-                    "evidence": (
-                        f"감사보고서: {field}={audited_value!r}; "
-                        f"정보공개서: {field}={disclosed_value!r}. "
-                        "비공개·미기재 값은 실제 불일치로 판정하지 않습니다."
-                    ),
-                })
+                issues.append(_comparison_flag(
+                    f"{disclosure_party!r} 거래의 {label}은 두 문서에서 직접 비교할 수 없습니다.",
+                    f"감사보고서 {label}: {amount_display(deal) if field == 'amount' else audited_value}; 정보공개서 {label}: {disclosed_value}. "
+                    "비공개·미기재 값은 실제 불일치로 판정하지 않습니다.",
+                    "not_comparable", audit_deals=[deal], disclosure_deal=disc_row,
+                    field=field, audit_value=amount_display(deal) if field == "amount" else audited_value, disclosure_value=disclosed_value,
+                ))
+                continue
+            if field == "amount" and "amount_period" in deal:
+                # The current disclosure CSV does not specify a period basis
+                # or transaction/balance classification. A matching year alone
+                # cannot establish that the amounts cover the same scope.
+                issues.append(_comparison_flag(
+                    f"{disclosure_party!r} 거래의 금액 비교 기준을 확인해야 합니다.",
+                    f"감사보고서: {amount_display(deal)}; 정보공개서: {disclosed_value}. "
+                    "정보공개서의 금액 단위·기준 기간·집계 범위가 동일한지 확인해야 합니다.",
+                    "not_comparable", audit_deals=[deal], disclosure_deal=disc_row,
+                    field=field, audit_value=amount_display(deal),
+                    disclosure_value=disclosed_value,
+                ))
                 continue
             normalize = _normalized_amount if field == "amount" else _normalized
             if normalize(audited_value) == normalize(disclosed_value):
                 continue
+            if field == "amount" and not all(
+                isinstance(normalize(value), Decimal)
+                for value in (audited_value, disclosed_value)
+            ):
+                issues.append(_comparison_flag(
+                    f"{disclosure_party!r} 거래의 금액은 두 문서에서 직접 비교할 수 없습니다.",
+                    f"감사보고서: {audited_value}; 정보공개서: {disclosed_value}. 금액 단위를 확인해야 합니다.",
+                    "not_comparable", audit_deals=[deal], disclosure_deal=disc_row,
+                    field=field, audit_value=audited_value, disclosure_value=disclosed_value,
+                ))
+                continue
 
-            issues.append(
-                {
-                    "issue": (
-                        f"{disclosure_party!r} 거래의 {label} 값이 "
-                        "감사보고서 주석과 정보공개서에서 다릅니다."
-                    ),
-                    "evidence": (
-                        f"감사보고서: {field}={audited_value!r}; "
-                        f"정보공개서: {field}={disclosed_value!r}; "
-                        f"원문 인용: {deal.get('quote', '')!r}"
-                    ),
-                }
-            )
+            issues.append(_comparison_flag(
+                f"{disclosure_party!r} 거래의 {label} 값이 감사보고서 주석과 정보공개서에서 다릅니다.",
+                f"감사보고서 {label}: {audited_value}; 정보공개서 {label}: {disclosed_value}; "
+                f"원문 인용: {deal.get('quote', '')}",
+                "value_difference", audit_deals=[deal], disclosure_deal=disc_row,
+                field=field, audit_value=audited_value, disclosure_value=disclosed_value,
+            ))
 
     return issues
 
@@ -522,7 +613,7 @@ def _cross_check_document_row(
 def cross_check_documents(
     deals: list[dict[str, str]],
     disc_row: dict[str, str] | list[dict[str, str]],
-) -> list[dict[str, str]]:
+) -> list[dict]:
     """감사보고서와 정보공개서의 거래 내역을 양방향으로 비교한다.
 
     정보공개서의 거래 내역은 모두 함께 전달한다. 거래가 한 건이면
@@ -558,8 +649,10 @@ def cross_check_documents(
         if not party or party in disclosed_parties or party in reported_parties:
             continue
         reported_parties.add(party)
-        issues.append({
-            "issue": f"감사보고서의 거래처 {deal['related_party']!r}가 제공된 정보공개서 거래에서 확인되지 않습니다.",
-            "evidence": f"감사보고서: {_describe_deal(deal)}; 원문 인용: {deal.get('quote', '')!r}",
-        })
+        issues.append(_comparison_flag(
+            f"감사보고서의 거래처 {deal['related_party']!r}가 제공된 정보공개서 거래에서 확인되지 않습니다.",
+            f"감사보고서: {_describe_deal(deal)}; 원문 인용: {deal.get('quote', '')}",
+            "audit_only_party", audit_deals=[deal],
+            audit_value=deal.get("related_party", ""),
+        ))
     return issues
