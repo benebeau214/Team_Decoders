@@ -442,6 +442,49 @@ def _document_review(
     return freshness, review_flags, audit, clauses
 
 
+# "03 가맹점주가 확인해야 할 사항"의 확인 순서(이슈 #92).
+# 1 우선 확인: 두 문서의 실제 불일치, 금전 부담·계약 유지와 직결되는 계약 조항
+# 2 확인 권장: 그 밖의 계약 조항, 특수관계자 거래, 비교할 수 없는 값, 계약 종료율
+# 3 참고: 기준연도·기준자료 안내, 문서 누락·자동 분석 상태 안내
+REVIEW_FLAG_PRIORITY_LABELS = {1: "우선 확인", 2: "확인 권장", 3: "참고"}
+_URGENT_CLAUSE_TYPES = ("위약금·손해배상", "계약 해지·갱신", "필수품목·구매 강제")
+_DOCUMENT_MISMATCH_MARKERS = ("다릅니다", "일치하지 않습니다", "확인되지 않습니다")
+_REFERENCE_FLAG_MARKERS = (
+    "기준연도 최신성 확인", "업종 기준자료 확인", "자료 누락", "원문 없음",
+    "추출 결과 없음", "추출 실패", "추출 부분 실패", "자동 분석 확인 필요",
+    "교차 점검 실패", "원문 근거가 확인되지 않아",
+)
+
+
+def _review_flag_priority(flag: dict[str, Any]) -> int:
+    """문서 확인 항목 하나의 확인 순서(1~3)를 정한다."""
+    issue = str(flag.get("issue") or "")
+    if issue.startswith("점주 확인 조항:"):
+        clause_type = issue.removeprefix("점주 확인 조항:").split("—", 1)[0].strip()
+        return 1 if clause_type in _URGENT_CLAUSE_TYPES else 2
+    if any(marker in issue for marker in _REFERENCE_FLAG_MARKERS):
+        return 3
+    if any(marker in issue for marker in _DOCUMENT_MISMATCH_MARKERS):
+        return 1
+    return 2
+
+
+def _prioritize_review_flags(flags: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """확인 항목에 priority·priority_label을 붙이고 우선순위 순으로 정렬한다.
+
+    같은 순위 안에서는 기존 순서를 유지한다(안정 정렬).
+    """
+    ranked = []
+    for flag in flags:
+        priority = _review_flag_priority(flag)
+        ranked.append({
+            **flag,
+            "priority": priority,
+            "priority_label": REVIEW_FLAG_PRIORITY_LABELS[priority],
+        })
+    return sorted(ranked, key=lambda flag: flag["priority"])
+
+
 def _priority_benchmark(benchmark: dict[str, Any]) -> dict[str, Any] | None:
     """get_brand_benchmark 결과를 judge_review_priority 입력 형식으로 바꾼다."""
     metrics = benchmark.get("metrics") or {}
@@ -517,7 +560,8 @@ def run_brand_diagnosis(
         review_priority는 judge_review_priority의 반환값이다.
         overall_level·overall_reason·signals는 UI 표시용으로 같은 판정을 옮긴 것이며,
         판정 불가면 overall_level은 "자료 확인 필요"다. benchmark는
-        get_brand_benchmark 반환값 원본이다.
+        get_brand_benchmark 반환값 원본이다. review_flags의 각 항목에는
+        priority(1~3)·priority_label(우선 확인·확인 권장·참고)이 붙고 그 순서로 정렬된다.
 
     Raises:
         PipelineError: 지원 대상 외 브랜드, 분석 모듈 import 실패,
@@ -589,6 +633,7 @@ def run_brand_diagnosis(
             for warning in benchmark["warnings"]
         ),
     ]
+    review_flags = _prioritize_review_flags(review_flags)
 
     return {
         "brand": brand, "year": year, "year_summary": year_summary,
