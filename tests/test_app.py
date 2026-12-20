@@ -55,12 +55,31 @@ def test_two_invalid_fields_and_no_stale_report(monkeypatch):
     at.number_input(key="ui_invest_"+digest[:12]+"_loan_rate").set_value(150.0)
     at.run()
     assert not at.exception
-    assert len(at.session_state["simulation_errors"]) == 2
+    assert at.number_input(key="ui_invest_"+digest[:12]+"_deposit").value == 0.0
+    assert len(at.session_state["simulation_errors"]) == 1
     assert at.session_state["simulation_result"] is None
     assert at.session_state["report_result"] is None
     assert at.session_state["brand_diagnosis"] is not None
-    assert any("보증금" in e.value for e in at.error)
+    assert not any("보증금" in e.value for e in at.error)
     assert any("금리" in e.value for e in at.error)
+
+
+def test_investment_number_inputs_stop_at_zero(monkeypatch):
+    monkeypatch.setenv("UI_PREVIEW", "true")
+    at = AppTest.from_file(str(Path(app.__file__)), default_timeout=30).run()
+    digest = hashlib.sha256("데모 카페".encode()).hexdigest()
+    at.button(key="ui_brand_"+digest[:20]).click().run()
+    at.button(key="ui_next_simulation").click().run()
+
+    for field in ("deposit", "key_money", "loan_amount", "loan_rate"):
+        widget = at.number_input(key="ui_invest_"+digest[:12]+"_"+field)
+        assert widget.min == 0.0
+        widget.set_value(-1.0)
+
+    at.run()
+    assert not at.exception
+    for field in ("deposit", "key_money", "loan_amount", "loan_rate"):
+        assert at.number_input(key="ui_invest_"+digest[:12]+"_"+field).value == 0.0
 
 
 def test_not_applicable_is_not_missing_data():

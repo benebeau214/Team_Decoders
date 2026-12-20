@@ -1213,7 +1213,10 @@ def investment_inputs(backend: Backend, tables: dict, brand: str):
         ss[key("region")] = defaults["region"]
     for field in ("deposit", "key_money", "loan_amount", "loan_rate"):
         if key(field) not in ss:
-            ss[key(field)] = float(defaults[field])
+            ss[key(field)] = max(0.0, float(defaults[field]))
+        elif isinstance(ss[key(field)], (int, float)) and ss[key(field)] < 0:
+            # 이전 실행이나 외부 상태 주입으로 음수가 남아 있어도 최소값 계약을 지킨다.
+            ss[key(field)] = 0.0
     error_slots = {}
     with st.container(border=True):
         st.caption("금액 단위: 만원 · 금리: 연 % · 신규 창업 가정")
@@ -1223,7 +1226,12 @@ def investment_inputs(backend: Backend, tables: dict, brand: str):
         values = {}
         for col, field, label in [(cols[0], "deposit", "임차 보증금 (만원)"), (cols[1], "key_money", "영업 권리금 (만원)"), (cols[0], "loan_amount", "창업 대출금 (만원)"), (cols[1], "loan_rate", "대출 금리 (연 %)")]:
             with col:
-                values[field] = st.number_input(label, step=0.1 if field == "loan_rate" else 100.0, key=key(field))
+                values[field] = st.number_input(
+                    label,
+                    min_value=0.0,
+                    step=0.1 if field == "loan_rate" else 100.0,
+                    key=key(field),
+                )
                 error_slots[field] = st.empty()
         if all(value == 0 for value in values.values()):
             st.markdown(
