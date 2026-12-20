@@ -4,6 +4,7 @@ from collections.abc import Mapping
 from decimal import Decimal
 
 from franchise_checkup.audit_table import AUDIT_CONTEXT_FIELDS, amount_display
+from franchise_checkup.document_guidance import comparison_guidance, possible_scope_candidates
 
 
 def _numeric_or_none(row: dict, key: str) -> int | float | None:
@@ -447,6 +448,8 @@ def _comparison_flag(
         ),
         "audit_value": audit_value,
         "disclosure_value": disclosure_value,
+        **comparison_guidance(comparison_type, field, audit_deals, disclosure_deal,
+                              audit_value, disclosure_value),
     }
 
 
@@ -522,13 +525,12 @@ def _cross_check_document_row(
     same_type = [deal for deal in matching_deals
                  if _normalized(deal.get("transaction_type", ""))
                  == _normalized(disc_row["transaction_type"])]
-    if same_type:
-        matching_deals = same_type
+    matching_deals = same_type or possible_scope_candidates(matching_deals, disc_row)
     if len(matching_deals) > 1:
         return [_comparison_flag(
             "동일 거래처의 비교 후보가 여러 건이므로 거래 유형과 비교 범위를 확인해야 합니다.",
-            "감사보고서: " + "; ".join(_describe_deal(deal) for deal in matching_deals)
-            + "; 정보공개서: " + _describe_deal(disc_row),
+            "정보공개서: " + _describe_deal(disc_row)
+            + "; 감사보고서 관련 가능성 있는 항목: " + "; ".join(_describe_deal(deal) for deal in matching_deals),
             "ambiguous_match", audit_deals=matching_deals, disclosure_deal=disc_row,
             field="transaction_type",
         )]
@@ -536,13 +538,15 @@ def _cross_check_document_row(
     # A common counterparty does not establish that the disclosed transaction
     # and the audit account describe the same economic activity.
     if not same_type:
-        deal = matching_deals[0]
+        audit_evidence = ("; ".join(_describe_deal(deal) for deal in matching_deals)
+                          or "같은 거래처는 확인했으나 대응 거래 항목 미확인")
         return [_comparison_flag(
             "거래 유형 또는 공시 범위가 달라 직접 비교할 수 없습니다.",
-            f"감사보고서: {_describe_deal(deal)}; 정보공개서: {_describe_deal(disc_row)}. "
+            f"정보공개서: {_describe_deal(disc_row)}; 감사보고서: {audit_evidence}. "
             "거래 유형이 동일한지 확인하기 전에는 금액 차이를 판정하지 않습니다.",
-            "scope_difference", audit_deals=[deal], disclosure_deal=disc_row,
-            field="transaction_type", audit_value=deal.get("transaction_type", ""),
+            "scope_difference", audit_deals=matching_deals, disclosure_deal=disc_row,
+            field="transaction_type",
+            audit_value=matching_deals[0].get("transaction_type", "") if matching_deals else "",
             disclosure_value=disc_row["transaction_type"],
         )]
 

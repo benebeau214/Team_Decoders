@@ -164,7 +164,7 @@ tables = load_tables_from_uploads(uploaded_files)  # → run_checkup(user_input,
 | `document_notice` | `source`, `status`, `accepted_count`·`rejected_count`(선택) | 추출 실패, 부분 성공, 자료 누락 등 분석 한계 |
 
 `comparison_type`은 `audit_only_party`, `disclosure_only_party`,
-`ambiguous_match`, `not_comparable`, `missing_audit_field`,
+`ambiguous_match`, `scope_difference`, `not_comparable`, `missing_audit_field`,
 `missing_disclosure_field`, `value_difference` 중 하나다. `field`는
 비교 대상 필드명이며, `audit_deals`는 실제 비교 후보 목록,
 `disclosure_deal`은 정보공개서 행(없으면 null)이다.
@@ -191,3 +191,11 @@ LLM의 최대 추출 건수는 유지하므로 전체 거래 목록이나 완전
 코드다. 사용자 화면에는 issue/evidence 등 사용자용 문장만 표시한다.
 맞춤 보고서 입력에도 기존 사용자용 필드만 전달하여 내부 분류 코드가 근거로
 노출되지 않도록 한다. 자동 비교 결과는 실제 거래 불일치나 위법성을 확정하지 않는다.
+
+### 분석 설명 및 확인 질문
+
+- 거래 및 비교 플래그에 `impact`(가맹점 운영과의 잠재적 관련성), `questions`(확인 질문)를 추가한다.
+- 비교 플래그의 `explanation`은 확인된 정보와 비교 불가 사유를 구분한다. `comparison_reasons`는 내부 이유 코드 목록이며 UI 및 맞춤 보고서 근거에는 코드 자체를 노출하지 않는다.
+- 거래 유형이 정확히 일치하지 않는 경우 `audit_deals`에는 명시적 주제 연관성이 있는 후보만 담는다. 빈 후보 목록도 동일 거래처 존재를 부정하지 않는다. 후보는 동일 거래 또는 금액의 대응을 확정하지 않는다.
+- 계약 조항 추출 응답은 선택적으로 `questions: [{basis, question}]`을 받는다. 질문의 인용 표현과 숫자·형식을 확인하고, 유효한 질문만 조항의 `questions: list[str]`로 전달한다. 질문 누락·오류는 유효한 조항 자체를 폐기하지 않으며 원문 키워드 기반 질문으로 대체한다.
+- 질문은 추가 확인을 위한 제안이며, 자동 검증은 인용 및 형식 일치만 보장한다. 사실과 가능성을 구분한다.

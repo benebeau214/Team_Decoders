@@ -18,23 +18,23 @@ DISCLOSURE = {"related_party": "Gongcha Global Limited", "relationship": "지배
               "transaction_type": "원·부재료 공급 및 로열티", "amount": "비공개"}
 
 
-def test_ambiguous_comparison_uses_structured_evidence_and_keeps_values_separate():
+def test_scope_comparison_uses_relevant_structured_evidence_and_keeps_values_separate():
     before = copy.deepcopy(AUDIT)
     flags = cross_check_documents(AUDIT, DISCLOSURE)
     assert len(flags) == 1
     item = flags[0]
     assert item["kind"] == "document_comparison"
-    assert item["comparison_type"] == "ambiguous_match"
-    assert item["audit_deals"] == AUDIT
+    assert item["comparison_type"] == "scope_difference"
+    assert item["audit_deals"] == AUDIT[:1]
     assert item["disclosure_deal"]["amount"] == "비공개"
     assert AUDIT == before
     assert "related_party=" not in item["evidence"]
     # UI grouping and display do not require the legacy text.
     item = {**item, "issue": "다른 문장", "evidence": "내부 표현"}
     group = app.group_document_findings([item])[0]
-    assert group["title"] == "거래의 비교 대상 및 범위 확인"
+    assert group["title"] == "거래 유형·공시 범위 비교 불가"
     row = app._comparison_detail(item)
-    assert "880,843" in row["audit"] and "843,607" in row["audit"]
+    assert "880,843" in row["audit"] and "843,607" not in row["audit"]
     assert "비공개" in row["disclosure"]
     assert "원·부재료 공급 및 로열티" in row["disclosure"]
     assert "related_party=" not in json.dumps(row, ensure_ascii=False)
@@ -59,7 +59,7 @@ def test_transaction_and_validation_failure_classified_by_kind():
     assert len(transactions) == 2
     assert transactions[0]["related_party"] == AUDIT[0]["related_party"]
     assert transactions[0]["quote"] == AUDIT[0]["quote"]
-    assert findings[0]["comparison_type"] == "ambiguous_match"
+    assert findings[0]["comparison_type"] == "scope_difference"
     assert notices[0]["status"] == "partial_error"
     assert notices[0]["rejected_count"] == 1
     failed = _audit_review_flags(
@@ -93,7 +93,7 @@ def test_clause_kind_and_explanation_preserved_and_all_dropped_is_not_no_items()
 def test_structured_codes_do_not_enter_personal_report_input():
     flag = cross_check_documents(AUDIT, DISCLOSURE)[0]
     public = _personal_report_review_flags([flag])[0]
-    assert set(public) == {"issue", "evidence"}
+    assert set(public) == {"issue", "evidence", "explanation", "impact", "questions"}
     assert "related_party=" not in public["evidence"]
     assert "비공개" in public["evidence"]
 
@@ -115,7 +115,7 @@ def test_structured_document_comparison_renders_no_machine_fields(monkeypatch):
     monkeypatch.setattr(app.st, "caption", lambda value: rendered.append(value))
     app.show_document_comparison(group, 1)
     html = "\n".join(rendered)
-    assert "880,843" in html and "843,607" in html and "비공개" in html
+    assert "880,843" in html and "843,607" not in html and "비공개" in html
     assert "related_party=" not in html and "transaction_type=" not in html
     assert "ambiguous_match" not in html
     assert AUDIT[0]["quote"] in html

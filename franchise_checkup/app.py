@@ -675,7 +675,7 @@ def _clause_evidence(flag):
 def show_contract_clause_group(group, index):
     category = group["category"]
     items = group["items"]
-    qs = list(CLAUSE_QUESTIONS.get(category, CLAUSE_QUESTIONS["기타"]))
+    qs = []
     with st.container(key=f"document_card_{index}", border=True):
         _finding_heading(index, "계약 조건", category)
         st.caption(f"확인 포인트 {len(items)}건 · 아래 설명은 자동 분석 결과이며 번호는 계약서의 조항 번호가 아닙니다.")
@@ -693,17 +693,26 @@ def show_contract_clause_group(group, index):
                 for label, value in (("추가 근거", evidence), ("원문 인용", quote))
                 if value
             )
+            item_questions = flag.get("questions")
+            valid_questions = list(dict.fromkeys(q.strip() for q in item_questions
+                                                  if isinstance(q, str) and q.strip())) if isinstance(item_questions, list) else []
+            question_html = (
+                '<div class="fc-clause-source"><span>본사 확인 질문</span><ul>'
+                + ''.join(f'<li>{escape(q)}</li>' for q in valid_questions)
+                + '</ul></div>'
+            ) if valid_questions else ''
             st.markdown(
                 '<div class="fc-clause-item">'
                 f'<h4>확인 포인트 {n}</h4>'
                 + ''.join(f'<p>{escape(v)}</p>' for v in parts)
                 + ('<p>원문을 통해 적용 조건을 확인해 주세요.</p>' if not parts else '')
-                + (f'<div class="fc-clause-sources">{evidence_html}</div>' if evidence_html else '')
+                + (f'<div class="fc-clause-sources">{question_html}{evidence_html}</div>' if question_html or evidence_html else '')
                 + '</div>', unsafe_allow_html=True,
             )
-            if isinstance(flag.get("questions"), list):
-                qs.extend(q.strip() for q in flag["questions"] if isinstance(q, str) and q.strip())
-        questions(list(dict.fromkeys(qs)))
+            if not valid_questions:
+                qs.extend(CLAUSE_QUESTIONS.get(category, CLAUSE_QUESTIONS["기타"]))
+        if qs:
+            questions(list(dict.fromkeys(qs)))
         st.caption("조항의 실제 적용 범위와 적법성은 전체 계약서 및 관련 자료를 통해 별도로 확인해야 합니다.")
 
 
@@ -744,7 +753,7 @@ def _structured_comparison_meta(item):
         "group_key": (code, field),
         "title": titles.get(code, "공개 문서 간 거래 정보 확인"),
         "description": descriptions.get(code, "두 문서의 관련 내용을 확인해 주세요."),
-        "questions": [
+        "questions": [] if item.get("questions") else [
             "두 문서가 같은 기준 기간과 거래 범위를 설명하고 있나요?",
             "해당 거래가 가맹점의 공급가격, 물류비, 로열티와 관련되어 있나요?",
         ],
@@ -767,6 +776,8 @@ def _structured_comparison_detail(item):
             f"{deal.get('transaction_type') or '유형 미기재'}: {amount_display(deal)}"
             for deal in audit_deals
         )
+        if not left:
+            left = "같은 거래처는 확인됨 · 대응 거래 항목 미확인"
         right = f"{disclosed.get('transaction_type') or '유형 미기재'}: {disclosed.get('amount') or '금액 미기재'}"
     elif code == "audit_only_party":
         right = "제공 자료에서 확인되지 않음"
@@ -891,6 +902,8 @@ def show_document_comparison(group, index):
     parties = []
     rows = []
     qs = list(group.get("questions") or [])
+    explanations = []
+    impacts = []
 
     for item in items:
         record = _comparison_detail(item)
@@ -904,9 +917,15 @@ def show_document_comparison(group, index):
         })
         if isinstance(item.get("questions"), list):
             qs.extend(q for q in item["questions"] if isinstance(q, str) and q.strip())
+        if item.get("explanation"):
+            explanations.append(str(item["explanation"]))
+        if item.get("impact"):
+            impacts.append(str(item["impact"]))
 
+    if explanations:
+        description = "\n\n".join(dict.fromkeys(explanations))
     parties = list(dict.fromkeys(p for p in parties if p and p != "확인 필요"))
-    if parties:
+    if parties and not explanations:
         description += "\n\n대상 거래처: " + ", ".join(parties)
 
     with st.container(key=f"document_card_{index}", border=True):
@@ -914,13 +933,21 @@ def show_document_comparison(group, index):
         plain(description)
         render_report_table(pd.DataFrame(rows).drop_duplicates())
         st.caption("자동 비교 결과이며 실제 거래의 불일치, 위법성 또는 기업 위험을 확정하지 않습니다.")
+        if impacts:
+            plain("가맹점 운영과의 관련성: " + " ".join(dict.fromkeys(impacts)))
         if qs:
             questions(list(dict.fromkeys(qs)))
         with st.expander("분석 근거 및 문서 원문"):
             entries = []
             for item in items:
                 if item.get("kind") == "document_comparison":
-                    # 비교 결과는 표에서 이미 보여 주었으므로 실제 인용만 별도 표시한다.
+                    # Information disclosure CSV is a supplied summary, not a verbatim PDF quote.
+                    disclosed = item.get("disclosure_deal")
+                    if disclosed:
+                        entries.append(("정보공개서 입력 자료", " · ".join(
+                            str(disclosed.get(key) or "미기재")
+                            for key in ("related_party", "transaction_type", "amount")
+                        )))
                     for deal in item.get("audit_deals") or []:
                         if deal.get("quote"):
                             entries.append((
@@ -992,16 +1019,25 @@ def show_related_party_transactions(flags):
         "추출된 금액은 문서 원문의 표기를 사용합니다. 금액 단위나 거래 기간이 확인되지 않은 항목은 원문에서 추가 확인해 주세요. 당기말은 해당 기간 말의 잔액입니다."
     )
 
+    impacts = list(dict.fromkeys(str(flag["impact"]) for flag in flags if flag.get("impact")))
+    if not impacts:
+        impacts = [
+            "본사와 관계회사 간 거래가 가맹점의 공급가격, 필수품목 구매처, 물류비, 로열티 산정과 연결될 수 있습니다.",
+            "실제 가맹점에 적용되는 거래인지 본사에 확인해 주세요.",
+        ]
     st.markdown(
-        '<div class="fc-document-guide">'
-        '<h4>왜 확인하나요?</h4>'
-        '<ul>'
-        '<li>본사와 관계회사 간 거래가 가맹점의 공급가격, 필수품목 구매처, 물류비, 로열티 산정과 연결될 수 있습니다.</li>'
-        '<li>가맹점주 입장에서는 거래 자체보다, 그 결과로 비용 부담이나 운영 조건이 달라지는지 확인하는 것이 중요합니다.</li>'
-        '<li>따라서 본사에 거래의 내용과 가맹점 적용 여부를 함께 설명받아 두는 편이 좋습니다.</li>'
-        '</ul></div>',
+        '<div class="fc-document-guide"><h4>왜 확인하나요?</h4><ul>'
+        + ''.join(f'<li>{escape(impact)}</li>' for impact in impacts)
+        + '</ul></div>',
         unsafe_allow_html=True,
     )
+    trade_questions = list(dict.fromkeys(
+        q for flag in flags for q in (flag.get("questions") or [])
+        if isinstance(q, str) and q.strip()
+    ))
+    if trade_questions:
+        with st.expander("거래별 본사 확인 질문"):
+            questions(trade_questions)
 
     with st.expander("거래 분석 근거 및 문서 원문"):
         entries = []

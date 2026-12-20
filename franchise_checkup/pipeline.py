@@ -10,6 +10,7 @@ from typing import Any
 
 import pandas as pd
 from franchise_checkup.audit_table import AUDIT_CONTEXT_FIELDS, amount_display
+from franchise_checkup.document_guidance import transaction_guidance, grounded_clause_questions
 from franchise_checkup.data_loader import (
     CSV_NAMES,
     REQUIRED_COLUMNS,
@@ -305,6 +306,7 @@ def _audit_review_flags(
                 "amount": deal.get("amount", ""),
                 "quote": deal.get("quote", ""),
                 **{field: deal[field] for field in AUDIT_CONTEXT_FIELDS if field in deal},
+                **transaction_guidance(deal),
                 "issue": f"특수관계자 거래 확인: {deal.get('related_party', '거래처 미상')}",
                 "evidence": f"{deal.get('relationship', '')} · {deal.get('transaction_type', '')} · {amount_display(deal)}; 원문: {deal.get('quote', '')}",
             })
@@ -361,6 +363,7 @@ def _clause_review_flags(clause_text: Any, extractor, call_llm) -> list[dict[str
                 "issue": f"점주 확인 조항: {item.get('type', '유형 미상')} — {item.get('reason', '')}",
                 "evidence": f"원문 인용: {item.get('quote', '')}",
                 "quote": item.get("quote", ""),
+                "questions": item.get("questions") or grounded_clause_questions(item.get("quote", "")),
             })
         if result.get("dropped", 0):
             flags.append(_document_notice("원문 근거가 확인되지 않아 제외된 추출 결과", f"정상 추출 {len(items)}건, 제외 건수: {result['dropped']}건. 전체 원문 검토가 완료된 것으로 볼 수 없습니다.", "clause", "partial_error" if items else "validation_error", accepted_count=len(items), rejected_count=result["dropped"]))

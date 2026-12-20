@@ -1328,7 +1328,10 @@ def test_clause_extraction_keeps_valid_item_when_later_item_is_invalid():
         lambda _prompt: json.dumps({"items": [valid, {"type": "기타"}]}, ensure_ascii=False),
     )
 
-    assert result == {"status": "ok", "items": [valid], "dropped": 1}
+    assert result["status"] == "ok" and result["dropped"] == 1
+    assert len(result["items"]) == 1
+    assert {key: result["items"][0][key] for key in valid} == valid
+    assert result["items"][0]["questions"]
 
 
 @pytest.mark.parametrize(
