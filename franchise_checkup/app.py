@@ -6,6 +6,7 @@ import html
 import logging
 import math
 import os
+import re
 import sys
 from pathlib import Path
 from typing import SupportsFloat
@@ -1414,7 +1415,73 @@ def show_analysis_warnings(warnings) -> None:
     )
 
 
-def show_diagnosis(diagnosis: dict, available: dict) -> None:
+def contract_history(disclosure, brand: str, year: int) -> pd.DataFrame:
+    """Read up to three consecutive disclosure years, excluding duplicates and missing values."""
+    from franchise_checkup.signals import calc_termination_rate
+
+    columns = ["연도", "연초 가맹점 수", "해지·종료 비율"]
+    required = {"brand", "year", "stores_begin", "contract_terminated", "contract_ended"}
+    if not isinstance(disclosure, pd.DataFrame) or not required.issubset(disclosure.columns):
+        return pd.DataFrame(columns=columns)
+    rows = disclosure.loc[disclosure["brand"].astype(str).str.strip() == brand]
+    years = pd.to_numeric(rows["year"], errors="coerce")
+    result = []
+    for reference in range(int(year) - 2, int(year) + 1):
+        matched = rows.loc[years == reference]
+        counts = {}
+        if len(matched) == 1:
+            for field in ("stores_begin", "contract_terminated", "contract_ended"):
+                value = finite(matched.iloc[0][field])
+                counts[field] = value if value is not None and value >= 0 else None
+        result.append({
+            "연도": str(reference),
+            "연초 가맹점 수": counts.get("stores_begin"),
+            "해지·종료 비율": calc_termination_rate(counts),
+        })
+    return pd.DataFrame(result, columns=columns)
+
+
+def show_contract_history(disclosure, brand: str, year: int) -> None:
+    history = contract_history(disclosure, brand, year)
+    if history.empty or not (
+        history[["연초 가맹점 수", "해지·종료 비율"]].notna().sum(axis=1).gt(0).sum() >= 2
+    ):
+        return
+    import altair as alt
+
+    with st.container(key="contract_history"):
+        st.markdown('<h3 class="fc-h3">최근 3개년 계약 현황</h3>', unsafe_allow_html=True)
+        cols = st.columns(2, gap="medium")
+        for col, metric, unit, color, fmt in [
+            (cols[0], "연초 가맹점 수", "개", "#425a7c", ",.0f"),
+            (cols[1], "해지·종료 비율", "%", "#425a7c", ".2f"),
+        ]:
+            with col:
+                st.markdown(f'<p class="fc-contract-chart-title">{metric} ({unit})</p>', unsafe_allow_html=True)
+                if history[metric].notna().sum() == 0:
+                    st.caption("확인 가능한 자료가 없습니다.")
+                    continue
+                base = alt.Chart(history).encode(
+                    x=alt.X("연도:O", sort=history["연도"].tolist(), title=None,
+                            scale=alt.Scale(domain=history["연도"].tolist()),
+                            axis=alt.Axis(labelAngle=0, grid=False)),
+                    y=alt.Y(f"{metric}:Q", title=None, scale=alt.Scale(zero=True),
+                            axis=alt.Axis(format=fmt)),
+                    tooltip=[alt.Tooltip("연도:O"), alt.Tooltip(f"{metric}:Q", format=fmt)],
+                )
+                bars = base.mark_bar(color=color, size=32, cornerRadiusTopLeft=3, cornerRadiusTopRight=3)
+                labels = base.mark_text(dy=-9, color="#334155", fontSize=12).encode(
+                    text=alt.Text(f"{metric}:Q", format=fmt),
+                )
+                chart = (bars + labels).properties(height=190).configure_view(stroke=None)
+                st.altair_chart(chart, use_container_width=True, theme=None)
+                missing = history.loc[history[metric].isna(), "연도"].tolist()
+                if missing:
+                    st.caption("자료 확인 필요: " + ", ".join(y + "년" for y in missing))
+        st.caption("정보공개서의 연도별 자료입니다. 비율은 폐업률이 아니며, 업종 비교 기준이나 위험 판정을 나타내지 않습니다.")
+
+
+def show_diagnosis(diagnosis: dict, available: dict, disclosure=None) -> None:
     year = diagnosis["year"]
     signals = {x.get("item"): x for x in diagnosis.get("signals", []) if isinstance(x, dict)}
     level = diagnosis.get("overall_level") or diagnosis.get("overall_review_priority") or "자료 확인 필요"
@@ -1475,6 +1542,7 @@ def show_diagnosis(diagnosis: dict, available: dict) -> None:
         for key, title, unit in (("stores_begin","연초 가맹점","개"),("contract_terminated","계약 해지","건"),("contract_ended","계약 종료","건")):
             n = finite(disc.get(key)); values.append((title, f"{n:,.0f}{unit}" if n is not None and n >= 0 else "확인 필요"))
         stat_strip(values)
+        show_contract_history(disclosure, diagnosis.get("brand", ""), year)
         st.markdown('<div class="fc-contract-note"><p><b>산식:</b> (계약 해지 + 종료) ÷ 연초 가맹점 수 × 100</p><p>해지·종료 비율은 폐업률이나 창업 실패율과 동일하지 않으며, 공인 비교 기준이 없어 종합 검토 필요도에 반영하지 않습니다. 계약 해지·종료 사유를 별도로 확인해 주세요.</p></div>', unsafe_allow_html=True)
         if finite(term.get("value", diagnosis.get("termination_rate"))) is None:
             for flag in contract_flags:
@@ -1579,6 +1647,30 @@ def stat_strip(values):
     st.markdown('<div class="fc-stat-strip">' + ''.join(f'<div><small>{escape(k)}</small><strong>{escape(v)}</strong></div>' for k,v in values) + '</div>', unsafe_allow_html=True)
 
 
+def parse_amount_input(value: str) -> int | None:
+    """Whole man-won inputs only; do not silently treat invalid input as zero."""
+    text = str(value).strip()
+    if not re.fullmatch(r"-?(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)", text):
+        return None
+    return max(0, int(text.replace(",", "")))
+
+
+def normalize_amount_widget(key: str) -> None:
+    value = parse_amount_input(st.session_state[key])
+    if value is not None:
+        normalized = f"{value:,}"
+        if st.session_state[key] != normalized:
+            st.session_state[key] = normalized
+
+
+def initial_amount_text(value) -> str:
+    number = finite(value)
+    if number is None or number < 0:
+        return "0"
+    # Preserve an old fractional value as invalid text rather than rounding it silently.
+    return f"{int(number):,}" if number.is_integer() else str(number)
+
+
 def investment_inputs(backend: Backend, tables: dict, brand: str):
     ss = st.session_state
     regions = backend.regions(tables)
@@ -1590,36 +1682,49 @@ def investment_inputs(backend: Backend, tables: dict, brand: str):
     if previous.get("brand") != brand:
         previous = {}
     # Keep model state separate from temporary Streamlit widget keys (widget cleanup on navigation).
-    defaults = {"region": previous.get("region", regions[0]), "deposit": previous.get("deposit", 0.0), "key_money": previous.get("key_money", 0.0), "loan_amount": previous.get("loan_amount", 0.0), "loan_rate": previous.get("loan_rate", 0.0)}
+    default_region = "서울특별시" if "서울특별시" in regions else regions[0]
+    defaults = {"region": previous.get("region", default_region), "deposit": previous.get("deposit", 0.0), "key_money": previous.get("key_money", 0.0), "loan_amount": previous.get("loan_amount", 0.0), "loan_rate": previous.get("loan_rate", 0.0)}
     brand_key = hashlib.sha256(brand.encode()).hexdigest()[:12]
     def key(field):
         return f"ui_invest_{brand_key}_{field}"
     if defaults["region"] not in regions:
-        defaults["region"] = regions[0]
+        defaults["region"] = default_region
     if key("region") not in ss or ss[key("region")] not in regions:
         ss[key("region")] = defaults["region"]
-    for field in ("deposit", "key_money", "loan_amount", "loan_rate"):
-        if key(field) not in ss:
-            ss[key(field)] = max(0.0, float(defaults[field]))
-        elif isinstance(ss[key(field)], (int, float)) and ss[key(field)] < 0:
-            # 이전 실행이나 외부 상태 주입으로 음수가 남아 있어도 최소값 계약을 지킨다.
-            ss[key(field)] = 0.0
+    amount_fields = ("deposit", "key_money", "loan_amount")
+    for field in amount_fields:
+        widget_key = key(field + "_text")
+        if widget_key not in ss:
+            ss[widget_key] = initial_amount_text(defaults[field])
+        else:
+            normalize_amount_widget(widget_key)
+    if key("loan_rate") not in ss:
+        ss[key("loan_rate")] = max(0.0, finite(defaults["loan_rate"]) or 0.0)
+    elif isinstance(ss[key("loan_rate")], (int, float)) and ss[key("loan_rate")] < 0:
+        ss[key("loan_rate")] = 0.0
     error_slots = {}
     with st.container(border=True):
         st.caption("금액 단위: 만원 · 금리: 연 % · 신규 창업 가정")
         region = st.selectbox("창업 예정 지역 (시도)", regions, key=key("region"))
         error_slots["region"] = st.empty()
-        cols = st.columns(2, gap="medium")
         values = {}
-        for col, field, label in [(cols[0], "deposit", "임차 보증금 (만원)"), (cols[1], "key_money", "영업 권리금 (만원)"), (cols[0], "loan_amount", "창업 대출금 (만원)"), (cols[1], "loan_rate", "대출 금리 (연 %)")]:
-            with col:
-                values[field] = st.number_input(
-                    label,
-                    min_value=0.0,
-                    step=0.1 if field == "loan_rate" else 100.0,
-                    key=key(field),
+        with st.container(key="investment_amounts"):
+            cols = st.columns(4, gap="small")
+            for col, field, label in zip(cols[:3], amount_fields, (
+                "임차 보증금 (만원)", "영업 권리금 (만원)", "창업 대출금 (만원)",
+            )):
+                with col:
+                    widget_key = key(field + "_text")
+                    text = st.text_input(label, key=widget_key, max_chars=24,
+                                         on_change=normalize_amount_widget, args=(widget_key,))
+                    values[field] = parse_amount_input(text)
+                    error_slots[field] = st.empty()
+            with cols[3]:
+                values["loan_rate"] = st.number_input(
+                    "대출 금리 (연 %)", min_value=0.0, step=0.1,
+                    format="%.2f", key=key("loan_rate"),
                 )
-                error_slots[field] = st.empty()
+                error_slots["loan_rate"] = st.empty()
         if all(value == 0 for value in values.values()):
             st.markdown(
                 '<div class="fc-default-investment-notice">'
@@ -1658,46 +1763,105 @@ def show_simulation(result: dict) -> None:
         name = row["scenario"]
         scenario = name
         months = finite(row["payback_months"])
-        status = STATUS_LABELS.get(row.get("status"), "자료 확인 필요")
-        label = f"{months:,.1f}개월" if months is not None and months >= 0 else "회수 불가" if row.get("status") == "unrecoverable" else "자료 확인 필요"
+        status_key = row.get("status")
+        status = STATUS_LABELS.get(status_key, "자료 확인 필요")
+        status_tone = {"recoverable": "within", "long_term": "long-term", "unrecoverable": "unrecoverable"}.get(status_key, "unknown")
+        label = "회수 불가" if status_key == "unrecoverable" else f"{months:,.1f}개월" if months is not None and months >= 0 else "자료 확인 필요"
         assumption = scenarios.get(name, {})
         factor, margin = finite(assumption.get("sales_factor")), finite(assumption.get("margin"))
         assumptions = f"매출 {format_percent(100*factor)} · 순이익률 {format_percent(100*margin)}" if factor is not None and margin is not None else "계산 가정 확인 필요"
-        cards.append(f'<article class="fc-sim-card"><h3>{escape(scenario)} 시나리오</h3><strong class="fc-sim-months">{escape(label)}</strong><p class="fc-sim-assumption">{escape(assumptions)}</p><p class="fc-sim-profit">월 예상 순이익 <strong>{escape(format_money(row["monthly_net_profit"]))}</strong></p><p class="fc-sim-status">{escape(status)}</p></article>')
+        cards.append(f'<article class="fc-sim-card is-{status_tone}"><h3>{escape(scenario)} 시나리오</h3><strong class="fc-sim-months">{escape(label)}</strong><p class="fc-sim-assumption">{escape(assumptions)}</p><p class="fc-sim-profit">월 예상 순이익 <strong>{escape(format_money(row["monthly_net_profit"]))}</strong></p><p class="fc-sim-status">{escape(status)}</p></article>')
         chart_rows.append((name, months, label, row.get("status")))
     st.markdown('<div class="fc-sim-cards">' + ''.join(cards) + '</div>', unsafe_allow_html=True)
     valid_months = [m for _, m, _, status in chart_rows
                     if m is not None and m >= 0 and status != "unrecoverable"]
     if valid_months:
         import altair as alt
-        chart_data = pd.DataFrame([
-            {"시나리오": name, "회수 기간": months, "표시": label,
-             "회수 판단": STATUS_LABELS.get(status, "자료 확인 필요")}
-            for name, months, label, status in chart_rows
-            if months is not None and months >= 0 and status != "unrecoverable"
-        ])
-        scale_max = max(float(UNCERTAIN_MONTHS), *valid_months) * 1.30
         with st.container(key="simulation_chart", border=True):
             st.markdown('<h3 class="fc-h3">예상 회수 기간 비교</h3>', unsafe_allow_html=True)
-            st.caption(f"단위: 개월 · 황갈색 막대는 {UNCERTAIN_MONTHS}개월 초과(회수 불확실)입니다. "
-                       "월 순이익이 0 이하인 회수 불가 시나리오는 막대를 표시하지 않습니다.")
+            chart_view = st.radio(
+                "회수 기간 표시 범위",
+                (f"{UNCERTAIN_MONTHS}개월 기준", "전체 기간"),
+                horizontal=True, label_visibility="collapsed", key="ui_payback_chart_view",
+            )
+            full_range = chart_view == "전체 기간"
+            # Display length changes with the view, not the underlying result.
+            # Unrecoverable scenarios always remain text-only rows.
+            plot_rows = []
+            for name, months, label, status in chart_rows:
+                bar_length = (
+                    (months if full_range else min(months, UNCERTAIN_MONTHS))
+                    if months is not None and months >= 0 and status != "unrecoverable"
+                    else None
+                )
+                plot_rows.append({
+                    "시나리오": name,
+                    "회수 기간": months,
+                    "막대 길이": bar_length,
+                    "표시 위치": bar_length if bar_length is not None else 0,
+                    "표시": ("회수 불가" if status == "unrecoverable" else
+                             f"{label} · 초과" if status == "long_term" else label),
+                    "회수 판단": STATUS_LABELS.get(status, "자료 확인 필요"),
+                    "기준선": UNCERTAIN_MONTHS,
+                })
+            chart_data = pd.DataFrame(plot_rows)
+            # Reserve room for labels beyond the longest visible bar.
+            scale_max = max(UNCERTAIN_MONTHS, *valid_months) * 1.65 if full_range else float(UNCERTAIN_MONTHS) * 1.65
+            scale = alt.Scale(domain=[0, scale_max], nice=False)
+            axis = alt.Axis(
+                grid=False, domain=False, tickSize=3,
+                **({"tickCount": 4, "format": ",.0f"} if full_range else
+                   {"values": [0, UNCERTAIN_MONTHS / 3, UNCERTAIN_MONTHS * 2 / 3, UNCERTAIN_MONTHS]}),
+            )
+            if full_range:
+                st.caption(
+                    f"단위: 개월 · 점선은 {UNCERTAIN_MONTHS}개월 기준입니다. "
+                    "막대는 계산된 전체 회수 기간을 나타내며, 황갈색은 기준 초과입니다. "
+                    "회수 불가는 막대를 표시하지 않습니다."
+                )
+            else:
+                st.caption(
+                    f"단위: 개월 · 점선은 {UNCERTAIN_MONTHS}개월 기준입니다. "
+                    "황갈색 화살표는 기준 초과를 뜻하며, 옆의 숫자는 계산된 예상 회수 기간입니다. "
+                    "초과 기간의 차이는 전체 기간 보기에서 확인할 수 있습니다. "
+                    "회수 불가는 막대를 표시하지 않습니다."
+                )
             base = alt.Chart(chart_data).encode(
                 y=alt.Y("시나리오:N", sort=["보수", "평균", "낙관"], title=None,
                         axis=alt.Axis(labelAngle=0, labelPadding=10, ticks=False, domain=False)),
-                x=alt.X("회수 기간:Q", title=None, scale=alt.Scale(domain=[0, scale_max]),
-                        axis=None),
             )
             # Preserve the backend's unrounded 60-month classification.
-            bars = base.mark_bar(size=18, cornerRadiusEnd=3).encode(
+            bars = base.transform_filter("isValid(datum['막대 길이'])").mark_bar(
+                size=18, cornerRadiusEnd=3
+            ).encode(
+                x=alt.X("막대 길이:Q", title=None, scale=scale, axis=axis),
                 color=alt.condition(
                     alt.FieldEqualPredicate(field="회수 판단", equal=STATUS_LABELS["long_term"]),
                     alt.value("#a07840"), alt.value("#315c88"),
                 ),
                 tooltip=[alt.Tooltip("시나리오:N"),
-                         alt.Tooltip("회수 기간:Q", title="회수 기간 (개월)", format=".1f"),
+                         alt.Tooltip("회수 기간:Q", title="예상 회수 기간 (개월)", format=",.1f"),
                          alt.Tooltip("회수 판단:N")])
-            labels = base.mark_text(align="left", dx=8, color="#334155", fontSize=13).encode(text="표시:N")
-            chart = (bars + labels).properties(height=max(65, len(chart_data) * 42)).configure_view(stroke=None)
+            threshold_line = alt.Chart(chart_data).transform_aggregate(
+                count="count()", groupby=["기준선"]
+            ).mark_rule(color="#64748b", strokeDash=[4, 4], strokeWidth=1.2).encode(
+                x=alt.X("기준선:Q", title=None, scale=scale, axis=axis)
+            )
+            overflow = base.transform_filter(
+                alt.FieldEqualPredicate(field="회수 판단", equal=STATUS_LABELS["long_term"])
+            ).mark_point(shape="triangle-right", filled=True, color="#a07840", size=125).encode(
+                x=alt.X("기준선:Q", title=None, scale=scale, axis=axis),
+            )
+            labels = base.mark_text(align="left", dx=14, color="#334155", fontSize=13).encode(
+                x=alt.X("표시 위치:Q", title=None, scale=scale, axis=axis),
+                text="표시:N",
+            )
+            layers = bars + threshold_line
+            if not full_range:
+                layers = layers + overflow
+            chart = (layers + labels).properties(
+                height=max(65, len(chart_data) * 42)
+            ).configure_view(stroke=None)
             st.altair_chart(chart, use_container_width=True, theme=None)
     else:
         st.info("표시 가능한 회수 기간이 없습니다. 회수 불가 결과는 0개월로 표시하지 않습니다.")
@@ -1756,11 +1920,20 @@ def personal_evidence_item_html(evidence: str) -> str:
 def show_report(backend: Backend, available: dict) -> None:
     ss = st.session_state
     report = ss["report_result"]
-    if ss["report_error"]:
+    retry = ss["report_status"] in ("fallback", "error")
+    if retry:
+        with st.container(key="report_retry"):
+            message_col, button_col = st.columns([5, 2], vertical_alignment="center")
+            with message_col:
+                st.warning(ss["report_error"] or "보고서를 다시 생성할 수 있습니다.")
+            with button_col:
+                report_button(backend, available)
+    elif ss["report_error"]:
         st.warning(ss["report_error"])
     if report is None:
-        st.info("현재 투자 조건의 보고서를 아직 생성하지 않았습니다.")
-        report_button(backend, available)
+        if not retry:
+            st.info("현재 투자 조건의 보고서를 아직 생성하지 않았습니다.")
+            report_button(backend, available)
         return
     raw = ss["user_input"] or {}
     with st.container(key="report_inputs"):
@@ -1807,8 +1980,6 @@ def show_report(backend: Backend, available: dict) -> None:
             )
             questions(item["questions"], "창업 전에 확인해 보세요")
     st.markdown(f'<p class="fc-personal-disclaimer">{escape(report["disclaimer"])}</p>', unsafe_allow_html=True)
-    if ss["report_status"] == "fallback":
-        report_button(backend, available)
 
 
 def set_investment_view(view):
@@ -1821,7 +1992,7 @@ def investment_page(backend, tables, diagnosis, available):
     ss = st.session_state
     with st.container(key="investment_page"):
         with st.container(key="investment_subnav"):
-            cols = st.columns([1,1,2])
+            cols = st.columns(2, gap="small")
             for col, view, label in zip(cols, ("simulation","report"), ("투자 시뮬레이션","AI 맞춤 보고서")):
                 with col:
                     st.button(label, key=f"ui_invest_view_{view}", type="primary" if ss["investment_view"] == view else "secondary", on_click=set_investment_view, args=(view,), use_container_width=True)
@@ -1869,7 +2040,10 @@ def investment_page(backend, tables, diagnosis, available):
                 else:
                     data_messages.append(str(message))
             for field, messages in input_messages.items():
-                error_slots[field].error(" · ".join(messages))
+                if field in ("deposit", "key_money", "loan_amount") and raw.get(field) is None:
+                    error_slots[field].error("0 이상의 정수 금액을 입력해 주세요.")
+                else:
+                    error_slots[field].error(" · ".join(messages))
             if data_messages:
                 st.warning("자료가 부족해 계산할 수 없어요.")
                 for message in data_messages:
@@ -1900,13 +2074,9 @@ def main() -> None:
     if ss.get("backend_context") != data_context:
         reset_data()
         ss["backend_context"] = data_context
-    st.markdown(
-        '<div class="fc-header"><span class="fc-logo">'
-        '<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" '
-        'stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">'
-        '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg></span>'
-        '<strong>프랜차이즈 건강검진</strong></div>', unsafe_allow_html=True,
-    )
+    with st.container(key="home_masthead"):
+        st.button("프랜차이즈 건강검진", key="ui_logo_home", on_click=go,
+                  args=("explore",), help="브랜드 목록으로 이동")
     is_home = ss["current_view"] == "explore" or not ss["selected_brand"]
     page = st.empty()
     # On a pending brand analysis replace the previous page as one element,
@@ -1962,7 +2132,7 @@ def main() -> None:
                         st.rerun()
                 elif ss["current_view"] == "diagnosis":
                     with st.container(key="diagnosis_page"):
-                        show_diagnosis(diagnosis, available)
+                        show_diagnosis(diagnosis, available, tables.get("franchise_disclosure.csv"))
                 st.divider()
                 st.caption(DISCLAIMER)
     scroll_top_if_requested()

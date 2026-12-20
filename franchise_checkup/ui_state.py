@@ -8,7 +8,7 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 INPUT_FIELDS = ("brand", "region", "deposit", "key_money", "loan_amount", "loan_rate", "user_type")
-REPORT_CACHE_VERSION = 5
+REPORT_CACHE_VERSION = 6
 DEFAULTS = {
     "tables": None, "load_error": None, "current_view": "explore",
     "benchmark_tables": None, "investment_view": "simulation", "simulation_errors": None,

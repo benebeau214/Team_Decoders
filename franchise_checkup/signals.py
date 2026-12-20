@@ -254,12 +254,12 @@ def _judge_debt_ratio(
     if debt_ratio <= aggregate:
         return (
             REVIEW_LOW,
-            f"부채비율 {_fmt_pct(debt_ratio)}이 업종 종합값 {_fmt_pct(aggregate)} 이하입니다.",
+            f"부채비율은 {_fmt_pct(debt_ratio)}로, 업종 종합값 {_fmt_pct(aggregate)} 이하입니다.",
         )
     # 상대 비교만으로는 '높음'을 부여하지 않는다.
     return (
         REVIEW_MEDIUM,
-        f"부채비율 {_fmt_pct(debt_ratio)}이 업종 종합값 {_fmt_pct(aggregate)}을 초과합니다.",
+        f"부채비율은 {_fmt_pct(debt_ratio)}로, 업종 종합값 {_fmt_pct(aggregate)}보다 높습니다.",
     )
 
 
@@ -274,11 +274,11 @@ def _judge_op_margin(op_margin: float | None, aggregate: float | None) -> tuple[
     if op_margin >= aggregate:
         return (
             REVIEW_LOW,
-            f"영업이익률 {_fmt_pct(op_margin)}이 업종 종합값 {_fmt_pct(aggregate)} 이상입니다.",
+            f"영업이익률은 {_fmt_pct(op_margin)}로, 업종 종합값 {_fmt_pct(aggregate)} 이상입니다.",
         )
     return (
         REVIEW_MEDIUM,
-        f"영업이익률 {_fmt_pct(op_margin)}이 업종 종합값 {_fmt_pct(aggregate)} 미만입니다.",
+        f"영업이익률은 {_fmt_pct(op_margin)}로, 업종 종합값 {_fmt_pct(aggregate)} 미만입니다.",
     )
 
 

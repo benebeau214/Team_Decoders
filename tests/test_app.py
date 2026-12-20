@@ -51,11 +51,11 @@ def test_two_invalid_fields_and_no_stale_report(monkeypatch):
     at.button(key="ui_next_simulation").click().run()
     at.button(key="ui_generate_report").click().run()
     at.button(key="ui_edit_conditions").click().run()
-    at.number_input(key="ui_invest_"+digest[:12]+"_deposit").set_value(-100.0)
+    at.text_input(key="ui_invest_"+digest[:12]+"_deposit_text").set_value("-100")
     at.number_input(key="ui_invest_"+digest[:12]+"_loan_rate").set_value(150.0)
     at.run()
     assert not at.exception
-    assert at.number_input(key="ui_invest_"+digest[:12]+"_deposit").value == 0.0
+    assert at.text_input(key="ui_invest_"+digest[:12]+"_deposit_text").value == "0"
     assert len(at.session_state["simulation_errors"]) == 1
     assert at.session_state["simulation_result"] is None
     assert at.session_state["report_result"] is None
@@ -71,15 +71,84 @@ def test_investment_number_inputs_stop_at_zero(monkeypatch):
     at.button(key="ui_brand_"+digest[:20]).click().run()
     at.button(key="ui_next_simulation").click().run()
 
-    for field in ("deposit", "key_money", "loan_amount", "loan_rate"):
-        widget = at.number_input(key="ui_invest_"+digest[:12]+"_"+field)
-        assert widget.min == 0.0
-        widget.set_value(-1.0)
+    for field in ("deposit", "key_money", "loan_amount"):
+        widget = at.text_input(key="ui_invest_"+digest[:12]+"_"+field+"_text")
+        widget.set_value("-1")
+    rate = at.number_input(key="ui_invest_"+digest[:12]+"_loan_rate")
+    assert rate.min == 0.0
+    rate.set_value(-1.0)
 
     at.run()
     assert not at.exception
-    for field in ("deposit", "key_money", "loan_amount", "loan_rate"):
-        assert at.number_input(key="ui_invest_"+digest[:12]+"_"+field).value == 0.0
+    for field in ("deposit", "key_money", "loan_amount"):
+        assert at.text_input(key="ui_invest_"+digest[:12]+"_"+field+"_text").value == "0"
+    assert at.number_input(key="ui_invest_"+digest[:12]+"_loan_rate").value == 0.0
+
+
+@pytest.mark.parametrize("raw,expected", [
+    ("3000", 3000), ("3,000", 3000), ("0", 0), ("-100", 0),
+    ("", None), ("3.5", None), ("30,00", None), ("abc", None),
+])
+def test_parse_whole_amount(raw, expected):
+    assert app.parse_amount_input(raw) == expected
+
+
+def test_amount_format_and_logo_navigation(monkeypatch):
+    monkeypatch.setenv("UI_PREVIEW", "true")
+    monkeypatch.setattr(Backend, "regions", lambda self, tables: ["경기도", "서울특별시"])
+    at = AppTest.from_file(str(Path(app.__file__)), default_timeout=30).run()
+    digest = hashlib.sha256("데모 카페".encode()).hexdigest()
+    at.button(key="ui_brand_"+digest[:20]).click().run()
+    at.button(key="ui_next_simulation").click().run()
+    at.text_input(key="ui_invest_"+digest[:12]+"_deposit_text").set_value("3000").run()
+    assert not at.exception
+    assert at.text_input(key="ui_invest_"+digest[:12]+"_deposit_text").value == "3,000"
+    assert at.session_state["user_input"]["deposit"] == 3000
+    assert at.session_state["user_input"]["region"] == "서울특별시"
+    at.text_input(key="ui_invest_"+digest[:12]+"_deposit_text").set_value("3.5").run()
+    assert not at.exception
+    assert at.session_state["simulation_result"] is None
+    assert any("정수 금액" in error.value for error in at.error)
+    at.button(key="ui_logo_home").click().run()
+    assert not at.exception and at.session_state["current_view"] == "explore"
+
+
+def test_report_retry_button_is_available_once_on_fallback(monkeypatch):
+    monkeypatch.setenv("UI_PREVIEW", "true")
+    original = Backend.report
+    calls = []
+    def fallback_once(self, *args):
+        result = original(self, *args)
+        calls.append(1)
+        return {**result, "status": "fallback"} if len(calls) == 1 else result
+    monkeypatch.setattr(Backend, "report", fallback_once)
+    at = AppTest.from_file(str(Path(app.__file__)), default_timeout=30).run()
+    digest = hashlib.sha256("데모 카페".encode()).hexdigest()
+    at.button(key="ui_brand_"+digest[:20]).click().run()
+    at.button(key="ui_next_simulation").click().run()
+    at.button(key="ui_generate_report").click().run()
+    assert not at.exception
+    assert at.session_state["report_status"] == "fallback"
+    assert len([b for b in at.button if b.key == "ui_generate_report"]) == 1
+    at.button(key="ui_generate_report").click().run()
+    assert not at.exception and at.session_state["report_status"] == "mock"
+    assert len(calls) == 2
+
+
+def test_contract_history_keeps_missing_and_duplicate_years_unknown():
+    import pandas as pd
+    source = pd.DataFrame([
+        {"brand": "A", "year": 2023, "stores_begin": 100, "contract_terminated": 3, "contract_ended": 2},
+        {"brand": "A", "year": 2025, "stores_begin": 120, "contract_terminated": 1, "contract_ended": 2},
+        {"brand": "A", "year": 2025, "stores_begin": 130, "contract_terminated": 2, "contract_ended": 3},
+        {"brand": "B", "year": 2024, "stores_begin": 999, "contract_terminated": 1, "contract_ended": 1},
+        {"brand": "A", "year": 2026, "stores_begin": 999, "contract_terminated": 1, "contract_ended": 1},
+    ])
+    result = app.contract_history(source, "A", 2025)
+    assert result["연도"].tolist() == ["2023", "2024", "2025"]
+    assert result["연초 가맹점 수"].iloc[0] == 100
+    assert result["해지·종료 비율"].iloc[0] == 5
+    assert result.iloc[1:][["연초 가맹점 수", "해지·종료 비율"]].isna().all().all()
 
 
 def test_not_applicable_is_not_missing_data():
@@ -235,11 +304,12 @@ def test_simulation_chart_distinguishes_long_term_and_unrecoverable(monkeypatch)
     monkeypatch.setattr(app.st, "caption", lambda text: captions.append(text))
     monkeypatch.setattr(app.st, "altair_chart", lambda chart, **_: charts.append(chart))
     monkeypatch.setattr(app.st, "info", lambda text: messages.append(text))
+    monkeypatch.setattr(app.st, "radio", lambda *args, **kwargs: args[1][0])
 
     # The rounded display may be 60.0 even though the original period was
     # just over 60 months. The chart must use the supplied backend status.
     frame = pd.DataFrame([
-        {"scenario": "보수", "monthly_net_profit": 66.3, "payback_months": 245.8, "status": "long_term"},
+        {"scenario": "보수", "monthly_net_profit": 66.3, "payback_months": 1108.0, "status": "long_term"},
         {"scenario": "평균", "monthly_net_profit": 100, "payback_months": 60.0, "status": "long_term"},
         {"scenario": "낙관", "monthly_net_profit": 200, "payback_months": 54.6, "status": "recoverable"},
         {"scenario": "손실", "monthly_net_profit": -1, "payback_months": float("nan"), "status": "unrecoverable"},
@@ -247,18 +317,53 @@ def test_simulation_chart_distinguishes_long_term_and_unrecoverable(monkeypatch)
     app.show_simulation({"payback_df": frame})
     assert len(charts) == 1
     data = charts[0].data
-    assert data["시나리오"].tolist() == ["보수", "평균", "낙관"]
-    assert data["회수 기간"].tolist() == [245.8, 60.0, 54.6]
+    assert data["시나리오"].tolist() == ["보수", "평균", "낙관", "손실"]
+    assert data["회수 기간"].iloc[:3].tolist() == [1108.0, 60.0, 54.6]
+    assert data["막대 길이"].iloc[:3].tolist() == [60.0, 60.0, 54.6]
+    assert pd.isna(data["막대 길이"].iloc[3])
+    assert data["표시 위치"].tolist() == [60.0, 60.0, 54.6, 0.0]
+    assert data["표시"].tolist() == ["1,108.0개월 · 초과", "60.0개월 · 초과", "54.6개월", "회수 불가"]
     assert data["회수 판단"].tolist() == [
-        app.STATUS_LABELS["long_term"], app.STATUS_LABELS["long_term"], app.STATUS_LABELS["recoverable"]
+        app.STATUS_LABELS["long_term"], app.STATUS_LABELS["long_term"],
+        app.STATUS_LABELS["recoverable"], app.STATUS_LABELS["unrecoverable"]
     ]
-    color = charts[0].to_dict()["layer"][0]["encoding"]["color"]
+    spec = charts[0].to_dict()
+    bars, threshold, overflow, labels = spec["layer"]
+    assert bars["encoding"]["x"]["field"] == "막대 길이"
+    assert bars["encoding"]["x"]["scale"]["domain"] == [0, 99.0]
+    assert "isValid" in bars["transform"][0]["filter"]
+    assert threshold["mark"]["type"] == "rule"
+    assert threshold["encoding"]["x"]["field"] == "기준선"
+    assert overflow["mark"]["shape"] == "triangle-right"
+    assert labels["encoding"]["x"]["field"] == "표시 위치"
+    color = bars["encoding"]["color"]
     assert color["condition"]["test"]["equal"] == app.STATUS_LABELS["long_term"]
     assert color["condition"]["value"] == "#a07840"
     assert color["value"] == "#315c88"
-    assert any("60개월 초과" in caption and "0 이하" in caption for caption in captions)
+    assert any("60개월 기준" in caption and "기준 초과" in caption for caption in captions)
     assert any("회수 불가" in value for value in rendered)
     assert not messages
+    html = "\n".join(rendered)
+    assert html.count('fc-sim-card is-long-term') == 2
+    assert 'fc-sim-card is-within' in html
+    assert 'fc-sim-card is-unrecoverable' in html
+
+    # The full-period view preserves actual relative lengths, the benchmark
+    # and missing values; only the cap and overflow marker are removed.
+    charts.clear()
+    monkeypatch.setattr(app.st, "radio", lambda *args, **kwargs: "전체 기간")
+    app.show_simulation({"payback_df": frame})
+    assert len(charts) == 1
+    data = charts[0].data
+    assert data["막대 길이"].iloc[:3].tolist() == [1108.0, 60.0, 54.6]
+    assert pd.isna(data["막대 길이"].iloc[3])
+    assert data["표시 위치"].tolist() == [1108.0, 60.0, 54.6, 0.0]
+    spec = charts[0].to_dict()
+    bars, threshold, labels = spec["layer"]
+    assert bars["encoding"]["x"]["scale"]["domain"][1] > 1108
+    assert threshold["mark"]["type"] == "rule"
+    assert data["기준선"].tolist() == [60, 60, 60, 60]
+    assert labels["encoding"]["x"]["field"] == "표시 위치"
 
     charts.clear()
     app.show_simulation({"payback_df": frame[frame["status"] == "unrecoverable"]})

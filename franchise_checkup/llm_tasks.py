@@ -284,11 +284,12 @@ _REPORT_MONEY = re.compile(
 _REPORT_PERCENT = re.compile(rf"({_NUMBER_TOKEN})\s*(?:%|퍼센트)")
 _REPORT_MONTHS = re.compile(rf"({_NUMBER_TOKEN})\s*개월")
 _INTERNAL_REPORT_TERMS = re.compile(
-    r"\b(?:uncertain_months|total_investment|monthly_interest|review_flags|"
+    r"\b(?:uncertain_months|startup_cost|total_investment|monthly_interest|review_flags|"
     r"recoverable|long_term|unrecoverable|llm_error|validation_error|parse_error)\b"
 )
 _PUBLIC_REPORT_TERMS = {
     "uncertain_months": "장기 회수",
+    "startup_cost": "공시 창업비용",
     "total_investment": "총투자금",
     "monthly_interest": "월 이자",
     "review_flags": "문서 확인 사항",
@@ -603,10 +604,15 @@ def _build_evidence_facts(data: dict) -> dict[str, str]:
     add(f"입력 권리금: {display['key_money']}만 원")
     add(f"입력 대출금: {display['loan_amount']}만 원")
     add(f"입력 대출 금리: 연 {display['loan_rate']}%")
+    if display.get("startup_cost") is not None:
+        add(f"공시 창업비용: {display['startup_cost']}만 원")
     if display.get("total_investment") is not None:
-        add(f"계산된 총투자금: {display['total_investment']}만 원")
+        add(
+            f"계산된 총투자금: {display['total_investment']}만 원 "
+            "(공시 창업비용 + 입력 보증금 + 권리금; 대출금은 자금 조달 수단이므로 별도 가산하지 않음)"
+        )
     if display.get("monthly_interest") is not None:
-        add(f"계산된 월 이자: {display['monthly_interest']}만 원")
+        add(f"계산된 월 이자: {display['monthly_interest']}만 원 (대출금 × 연 금리 ÷ 12, 금리는 비율로 환산)")
     if display.get("avg_annual_sales") is not None:
         basis = data.get("avg_sales_info", {}).get("basis", "선택 지역")
         add(f"{basis} 연평균 매출: {display['avg_annual_sales']}만 원")
@@ -796,11 +802,11 @@ def _validate_report_grounding(report: dict, data: dict, serialized: str) -> Non
         )
 
     money_values: set[Decimal] = set()
-    for key in ("total_investment", "monthly_interest"):
+    for key in ("startup_cost", "total_investment", "monthly_interest"):
         money_values.update(_money_value_variants(data.get(key)))
     money_values.update(
         Decimal(str(data["display_values"][key]).replace(",", "")) * 10_000
-        for key in ("total_investment", "monthly_interest", "avg_annual_sales")
+        for key in ("startup_cost", "total_investment", "monthly_interest", "avg_annual_sales")
         if data["display_values"].get(key) is not None
     )
     for key in ("deposit", "key_money", "loan_amount"):
@@ -872,6 +878,7 @@ def _correct_source_value_mentions(report: dict, data: dict) -> dict:
     )
 
     money_specs = [
+        (r"공시\s*창업비용", data.get("startup_cost")),
         (r"총\s*투자금", data.get("total_investment")),
         (r"보증금", data["user_input"].get("deposit")),
         (r"권리금", data["user_input"].get("key_money")),
@@ -1001,7 +1008,10 @@ def _rule_based_personal_report(data: dict, headline: str) -> dict:
         review_items.append({
             "category": "투자",
             "factor": "내 대출 조건에서 상환 부담은 어떻게 확인하나요?",
-            "impact": "상환 일정에 따라 운영에 쓸 수 있는 자금이 줄어들 수 있습니다.",
+            "impact": (
+                "대출금은 총투자금을 마련하는 자금 조달 수단으로 총투자금에 별도로 더하지 않습니다. "
+                "시뮬레이션에는 월 이자 비용이 반영되며, 상환 일정에 따라 운영에 쓸 수 있는 자금이 줄어들 수 있습니다."
+            ),
             "evidence": loan_evidence,
             "questions": ["거치 기간과 원리금 상환 일정은 어떻게 되나요?"],
         })
@@ -1328,6 +1338,7 @@ def write_personalized_report(
         "review_flags": _personal_report_review_flags(diagnosis["review_flags"]),
         "scenarios": [] if missing_simulation else payback_df.to_dict(orient="records"),
         "avg_sales_info": simulation.get("avg_sales_info"),
+        "startup_cost": simulation.get("startup_cost"),
         "total_investment": simulation.get("total_investment"),
         "monthly_interest": simulation.get("monthly_interest"),
         "uncertain_months": UNCERTAIN_MONTHS,
@@ -1336,6 +1347,7 @@ def write_personalized_report(
         key: _format_report_value(value)
         for key, value in {
             **{key: conditions[key] for key in ("deposit", "key_money", "loan_amount", "loan_rate")},
+            "startup_cost": data["startup_cost"],
             "total_investment": data["total_investment"],
             "monthly_interest": data["monthly_interest"],
         }.items()
@@ -1389,6 +1401,10 @@ def write_personalized_report(
         "보수·평균·낙관 시나리오는 각각 별도 항목으로 만들지 말고, 회수기간 차이가 자금 여유와 상환 계획에 주는 의미를 "
         "비교하는 하나의 항목으로 작성하세요. 대출 부담·월 이자·장기 회수 기간이 같은 자금 계획을 설명한다면 "
         "그 시나리오 비교 항목에 합치고, 각 항목은 서로 다른 확인 행동을 제시할 때만 나누세요. "
+        "총투자금은 공시 창업비용과 입력 보증금·권리금의 합계입니다. 대출금은 총투자금의 조달 수단으로 별도 가산하지 않으며, "
+        "시뮬레이션에서는 대출금과 금리가 월 이자 비용에 반영됩니다. "
+        "계약 해지·종료 비율은 비교 기준이 제공되지 않으면 높거나 낮다고 평가하지 말고, 폐업률이나 창업 실패율로 해석하지 마세요. "
+        "제공된 비율과 해지·종료 사유 확인 필요성을 설명하세요. "
         "계약 해지·종료율과 해지 사유·위약금·종료 조건이 모두 계약 종료 전 확인이라는 같은 행동으로 이어지면 "
         "하나의 항목에서 수치와 조항을 함께 해석하세요. 다만 갱신, 필수구매, 영업지역처럼 확인 행동이 다른 계약 쟁점은 "
         "별도 항목으로 유지하세요. "

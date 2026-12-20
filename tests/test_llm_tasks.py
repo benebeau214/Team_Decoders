@@ -108,6 +108,33 @@ def test_personal_report_schema_validation_and_prompt(personal_inputs, personal_
     assert data["evidence_facts"]
 
 
+def test_personal_report_supplies_investment_composition_and_rate_guidance(
+    personal_inputs, personal_response
+):
+    personal_inputs[1]["startup_cost"] = 10000
+    llm = Mock(return_value=json.dumps(personal_response))
+    result = write_personalized_report(*personal_inputs, llm)
+    assert result["status"] == "success"
+    prompt = llm.call_args.args[0]
+    instructions, payload = prompt.split("<analysis_data>", 1)
+    data = json.loads(unescape(payload.removesuffix("</analysis_data>")))
+    assert data["startup_cost"] == 10000
+    assert data["total_investment"] == 15000
+    assert data["user_input"]["loan_amount"] == 7000
+    facts = list(data["evidence_facts"].values())
+    assert "공시 창업비용: 10,000만 원" in facts
+    assert any(
+        "계산된 총투자금: 15,000만 원" in fact
+        and "공시 창업비용 + 입력 보증금 + 권리금" in fact
+        and "대출금은 자금 조달 수단이므로 별도 가산하지 않음" in fact
+        for fact in facts
+    )
+    assert "대출금은 총투자금의 조달 수단으로 별도 가산하지 않으며" in instructions
+    assert "대출금과 금리가 월 이자 비용에 반영" in instructions
+    assert "비교 기준이 제공되지 않으면 높거나 낮다고 평가하지 말고" in instructions
+    assert "폐업률이나 창업 실패율로 해석하지 마세요" in instructions
+
+
 def test_personal_report_materializes_selected_evidence_ids(
     personal_inputs, personal_response
 ):

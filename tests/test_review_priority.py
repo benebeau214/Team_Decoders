@@ -61,6 +61,22 @@ def test_positive_margin_below_aggregate_is_medium():
     assert item_levels(result)["영업이익률"] == "보통"
 
 
+@pytest.mark.parametrize(
+    "debt,margin,debt_reason,margin_reason",
+    [
+        (134.94, 5.0, "부채비율은 134.94%로, 업종 종합값 104.50%보다 높습니다.",
+         "영업이익률은 5.00%로, 업종 종합값 3.04% 이상입니다."),
+        (104.50, 2.0, "부채비율은 104.50%로, 업종 종합값 104.50% 이하입니다.",
+         "영업이익률은 2.00%로, 업종 종합값 3.04% 미만입니다."),
+    ],
+)
+def test_financial_comparison_reasons_read_naturally(debt, margin, debt_reason, margin_reason):
+    result = judge_review_priority(ratios(debt, margin), G46)
+    reasons = {item["item"]: item["reason"] for item in result["items"]}
+    assert reasons["부채비율"] == debt_reason
+    assert reasons["영업이익률"] == margin_reason
+
+
 def test_operating_loss_is_high():
     result = judge_review_priority(ratios(100.0, -1.5), I56)
     assert result["level"] == "높음"
