@@ -4,6 +4,7 @@ Only layouts with unambiguous column/period labels are interpreted. Flattened PD
 headers with lost column spans are deliberately left unverified.
 """
 import re
+from decimal import Decimal
 
 AUDIT_CONTEXT_FIELDS = (
     "amount_unit", "amount_period", "table_kind", "current_amount",
@@ -45,7 +46,7 @@ def table_records(note_text):
     lines = note_text.splitlines()
     section = unit_line = period_line = unit = period = ""
     header = None
-    party = relation = identity = ""
+    party = relation = identity = wide_detail = ""
     for i, line in enumerate(lines):
         if not line.strip():
             continue
@@ -106,9 +107,62 @@ def table_records(note_text):
                 header = ("wide_header", labels[1], line, columns)
                 identity = next_line
                 continue
+        # Transaction types may be column labels, with an explicit period
+        # caption or a repeated current/prior subheader.
+        if (unit and len(labels) >= 3 and labels[0] in relation_headers
+                and labels[1] in party_headers and ("거래" in section or "잔액" in section)):
+            categories = cells[2:]
+            if (len(set(categories)) == len(categories)
+                    and all(c and not _amount_cell(c) for c in categories)):
+                detail = lines[i + 1] if i + 1 < len(lines) else ""
+                sublabels = [_compact(c) for c in _cells(detail)]
+                paired = sublabels in (["당기", "전기"] * len(categories),
+                                       ["당기말", "전기말"] * len(categories))
+                if paired or (period and "자금거래" in section):
+                    basis = ("당기말" if "잔액" in section or sublabels[0] == "당기말"
+                             else "당기") if paired else period
+                    header = ("relation_wide_paired" if paired else "relation_wide_single",
+                              basis, line, categories)
+                    wide_detail = detail if paired else ""
+                    party = relation = identity = ""
+                    continue
         if header is None:
             continue
         layout, label, head_line, columns = header
+        if layout in {"relation_wide_paired", "relation_wide_single"}:
+            if line == wide_detail:
+                continue
+            paired = layout == "relation_wide_paired"
+            n = len(columns) * (2 if paired else 1)
+            if _compact(cells[0]) in {"합계", "계", "총계"}:
+                header = None
+                continue
+            if (len(cells) == n + 2 and cells[1]
+                    and (_RELATION.fullmatch(cells[0]) or cells[0] == "주주")):
+                relation, party, identity = cells[:2] + [line]
+                values = cells[2:]
+            elif (len(cells) == n + 1 and relation and cells[0]
+                  and not _amount_cell(cells[0])
+                  and not _RELATION.fullmatch(cells[0]) and cells[0] != "주주"):
+                party, values = cells[0], cells[1:]
+            else:
+                header = None
+                continue
+            if not all(_amount_cell(c) for c in values):
+                header = None
+                continue
+            for j, category in enumerate(columns):
+                if paired:
+                    current, previous = values[2*j:2*j+2]
+                else:
+                    current, previous = (values[j], "") if label == "당기" else ("", values[j])
+                if all(v in {"", "-", "0"} for v in (current, previous)):
+                    continue
+                yield _record(party, relation, "balance" if label == "당기말" else "transaction",
+                              label, unit, [section, unit_line, period_line, head_line, wide_detail,
+                                            identity if identity != line else ""],
+                              line, category, current, previous)
+            continue
         if layout == "paired_wide":
             if line == identity:
                 continue
@@ -157,6 +211,50 @@ def table_records(note_text):
         yield _record(party, relation, "balance" if label == "당기말" else "transaction",
                       label, unit, [section, unit_line, head_line, identity if identity != line else ""],
                       line, cells[-3], cells[-2], cells[-1])
+
+    yield from _transposed_transaction_records(note_text)
+
+
+def _transposed_transaction_records(note_text):
+    """Single group of unique company columns plus one explicit total column.
+
+    Group widths are lost in PDF conversion, so do not infer relationships.
+    Do not interpret ambiguous balances, missing cells or inconsistent totals.
+    """
+    lines = [line for line in note_text.splitlines() if line.strip()]
+    for i, line in enumerate(lines):
+        cells = _cells(line)
+        if (len(cells) != 2 or cells[0] not in {"당기", "전기"}
+                or not _UNIT.fullmatch(cells[1]) or i + 4 >= len(lines)):
+            continue
+        period, unit = cells[0], _UNIT.fullmatch(cells[1])[1]
+        group, roles, names = (_cells(v) for v in lines[i+1:i+4])
+        if group != ["", "전체 특수관계자", "전체 특수관계자 합계"]:
+            continue
+        if (roles[0] != "" or not all(v in {"종속기업", "관계기업", "기타의 특수관계자"}
+                                      for v in roles[1:]) or len(roles) < 2):
+            continue
+        parties = names[1:]
+        if (names[0] != "" or not parties or len(set(parties)) != len(parties)
+                or not all(v and not _amount_cell(v) for v in parties)):
+            continue
+        for row in lines[i+4:]:
+            fields = _cells(row)
+            if (len(fields) != len(parties)+2
+                    or not fields[0].endswith(", 특수관계자거래")):
+                break
+            values = fields[1:]
+            if not all(re.fullmatch(r"-?\d+(?:,\d{3})*(?:\.\d+)?", v) for v in values):
+                continue
+            amounts = [Decimal(v.replace(",", "")) for v in values]
+            if sum(amounts[:-1]) != amounts[-1]:
+                continue
+            for party, value, amount in zip(parties, values, amounts):
+                if not amount:
+                    continue
+                yield _record(party, "", "transaction", period, unit, lines[i:i+4],
+                              row, fields[0], value if period == "당기" else "",
+                              value if period == "전기" else "")
 
 
 def verify_table_item(item, records):

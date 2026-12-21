@@ -1387,3 +1387,133 @@ def test_extractors_return_llm_error_on_call_failure(extractor, expected, error_
         raise error_type("테스트 호출 오류")
 
     assert extractor("분석할 원문", failing_call) == expected
+
+@pytest.mark.parametrize(("quote", "reason"), [
+    ("가맹점사업자가 가맹계약기간 내 가맹 계약을 해지할 경우",
+     "위약벌 외에도 별도의 손해배상 책임이 발생할 수 있다."),
+    ("가맹점사업자가 제6조 제5항의 의무위반으로 인하여",
+     "계약 위반이나 불법행위가 없어도 손해배상 책임이 발생할 수 있다."),
+    ("의무위반으로 발생한 손해를 손해배상한다.",
+     "의무 위반 없이도 손해배상 책임이 발생한다."),
+])
+def test_clause_rejects_specific_claim_not_supported_by_quote(quote, reason):
+    result = extract_unfavorable_clauses(
+        quote, lambda _: json.dumps({"items": [
+            {"type": "위약금·손해배상", "quote": quote, "reason": reason}
+        ]}))
+    assert result["items"] == []
+    assert result["dropped"] == 1
+
+
+def test_clause_sales_price_is_not_mandatory_purchase():
+    quote = "가맹점은 가맹본부가 정한 판매가격을 준수하여야 한다."
+    result = extract_unfavorable_clauses(
+        quote, lambda _: json.dumps({"items": [
+            {"type": "필수품목·구매 강제", "quote": quote,
+             "reason": "판매가격 결정이 제한될 수 있다."}
+        ]}))
+    assert result["items"][0]["type"] == "기타"
+
+
+def test_clause_prompt_requires_sufficient_evidence_and_stable_selection():
+    prompts = []
+    extract_unfavorable_clauses("원문", lambda prompt: prompts.append(prompt) or '{"items":[]}')
+    assert "quote만 읽어도 reason을 뒷받침" in prompts[0]
+    assert "480자 이내" in prompts[0]
+    assert "짧게 만드는 것보다 근거의 충분성을 우선" in prompts[0]
+    assert "사유 목록의 도입부만 인용하지 말고" in prompts[0]
+    assert "완결된 문장이나 문단 형태의 원문을 우선 인용" in prompts[0]
+    assert "표는 행과 열의 대응 관계가 명확하고" in prompts[0]
+    assert "행·열의 구조가 유실된 표는 인용하거나 재구성하지 말고" in prompts[0]
+    assert "서로 독립적인 의무나 제한은 한 항목에 묶지 말고" in prompts[0]
+    assert "수치·기간·귀책사유·예외" in prompts[0]
+    assert "해당 브랜드에서 실제로 확인되는 조건" in prompts[0]
+    assert "실질적인 근거를 확보할 수 없다면 해당 항목을 선정하지" in prompts[0]
+    assert "같은 유형이라도 적용 조건이나 부담이 다른 조항" in prompts[0]
+    assert "여섯 유형을 폭넓게 검토" in prompts[0]
+    assert "판매가격 제한만 있는 조항은 필수품목·구매 강제가 아닌 기타" in prompts[0]
+
+
+def test_clause_restores_pdf_spacing_from_actual_gongcha_source():
+    import csv
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parents[1] / "data" / "disclosure_clauses.csv"
+    with path.open(encoding="utf-8-sig", newline="") as f:
+        source = next(row["clause_text"] for row in csv.DictReader(f)
+                      if row["brand"] == "공차" and row["year"] == "2025")
+    original = "당사 또는 당사가 지정하는 자와 거래하는 품목은 다음 과 같습니다."
+    assert original in source
+    quote = original.replace("다음 과", "다음과")
+    result = extract_unfavorable_clauses(source, lambda _: json.dumps({"items": [{
+        "type": "필수품목·구매 강제", "quote": quote,
+        "reason": "지정 거래 품목의 적용 범위를 확인해야 합니다.",
+    }]}))
+    assert result["dropped"] == 0
+    assert result["items"][0]["quote"] == original
+
+
+@pytest.mark.parametrize(("source", "quote"), [
+    ("가맹점은 지정 업\n체에서 구매한다.", "가맹점은 지정 업체에서 구매한다."),
+    ("가맹점은\t지정 업체에서 구매한다.", "가맹점은 지정 업체에서 구매한다."),
+    ("위약금 1,000만원을\n지급한다.", "위약금 1,000만원을 지급한다."),
+])
+def test_clause_restores_only_whitespace(source, quote):
+    result = extract_unfavorable_clauses(source, lambda _: json.dumps({"items": [{
+        "type": "기타", "quote": quote, "reason": "적용 조건을 확인해야 합니다.",
+    }]}))
+    assert result["dropped"] == 0
+    assert result["items"][0]["quote"] == source
+
+
+@pytest.mark.parametrize(("source", "quote"), [
+    ("위약금 1,000만원을 지급한다.", "위약금 2,000만원을 지급한다."),
+    ("위약금 12 34만원을 지급한다.", "위약금 1234만원을 지급한다."),
+    ("위약금 1, 000만원을 지급한다.", "위약금 1,000만원을 지급한다."),
+    ("Gong cha에 지급한다.", "Gongcha에 지급한다."),
+    ("A 조건에 따른다. B 조건은 별도이다.", "A 조건에 따른다. 별도이다."),
+    ("가맹점은 지정 업체에서 구매한다.", "가맹점은 지정 업체에서 판매한다."),
+    ("지정 업\n체에서 구매한다. 지정 업 체에서 구매한다.", "지정 업체에서 구매한다."),
+])
+def test_clause_rejects_non_whitespace_or_ambiguous_changes(source, quote, caplog):
+    result = extract_unfavorable_clauses(source, lambda _: json.dumps({"items": [{
+        "type": "기타", "quote": quote, "reason": "적용 조건을 확인해야 합니다.",
+    }]}))
+    assert result == {"status": "ok", "items": [], "dropped": 1}
+    assert "quote_not_in_source" in caplog.text
+
+
+def test_clause_reason_allows_damage_paraphrase_and_no_grace_period():
+    source = "의무 위반 시 유예기간 없이 계약을 해지하고 손해를 배상하여야 한다."
+    result = extract_unfavorable_clauses(source, lambda _: json.dumps({"items": [{
+        "type": "위약금·손해배상", "quote": source,
+        "reason": "의무 위반 시 유예기간 없이 계약이 해지되고 손해배상 부담이 발생합니다.",
+    }]}))
+    assert result["dropped"] == 0
+    assert len(result["items"]) == 1
+
+
+def test_clause_exclusion_logs_counts_without_source_text(caplog):
+    source = "중도 해지 시 위약금을 납부한다. " + "가" * 481
+    result = extract_unfavorable_clauses(source, lambda _: json.dumps({"items": [
+        {},
+        {"type": "기타", "quote": "없는 인용", "reason": "확인 필요"},
+        {"type": "기타", "quote": "가" * 481, "reason": "확인 필요"},
+        {"type": "위약금·손해배상", "quote": "중도 해지 시 위약금을 납부한다.",
+         "reason": "별도의 손해배상 책임이 발생합니다."},
+    ]}))
+    assert result == {"status": "ok", "items": [], "dropped": 4}
+    for code in ("invalid_fields", "quote_not_in_source", "quote_too_long", "reason_not_supported"):
+        assert code in caplog.text
+    assert "중도 해지 시 위약금을 납부한다." not in caplog.text
+
+def test_clause_keeps_verified_payment_obligation_without_unsupported_penalty_label():
+    source = r"가맹계약을 위반하여 정당한 사유없이 계약 종료 후의 의무사항을 이행하지 않을 경우 가맹점사업자는 가맹본부에게 (지체일수 X \100,000)을 지급해야 한다."
+    result = extract_unfavorable_clauses(source, lambda _: json.dumps({"items": [{
+        "type": "위약금·손해배상", "quote": source,
+        "reason": "위약금 및 손해배상 부담이 발생합니다.",
+    }]}))
+    assert result["dropped"] == 0
+    assert result["items"][0]["quote"] == source
+    assert "금액 지급 의무" in result["items"][0]["reason"]
+    assert "손해배상" not in result["items"][0]["reason"]

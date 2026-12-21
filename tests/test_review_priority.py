@@ -414,14 +414,16 @@ class ClauseLLM(CountingLLM):
         self.calls += 1
         if "조항 원문" in prompt:
             return json.dumps({"items": [
-                {"type": "광고·판촉비 분담", "quote": "조항 원문", "reason": "분담 비율 확인"},
-                {"type": "위약금·손해배상", "quote": "조항 원문", "reason": "위약금 확인"},
+                {"type": "광고·판촉비 분담", "quote": "광고비를 분담한다.", "reason": "분담 비율 확인"},
+                {"type": "위약금·손해배상", "quote": "중도 해지 시 위약금을 지급한다.", "reason": "위약금 확인"},
             ]}, ensure_ascii=False)
         return json.dumps({"items": []}, ensure_ascii=False)
 
 
 def test_run_brand_diagnosis_review_flags_are_sorted_by_priority(references):
-    result = run_brand_diagnosis(_tables(), references, BRAND, ClauseLLM())
+    tables = _tables()
+    tables["disclosure_clauses.csv"]["clause_text"] = "조항 원문: 광고비를 분담한다. 중도 해지 시 위약금을 지급한다."
+    result = run_brand_diagnosis(tables, references, BRAND, ClauseLLM())
     flags = result["review_flags"]
     priorities = [flag["priority"] for flag in flags]
     assert priorities == sorted(priorities)
