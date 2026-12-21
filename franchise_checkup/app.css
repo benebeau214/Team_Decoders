@@ -1391,12 +1391,12 @@
 .fc-fin-overview {display:flex;flex-direction:column;gap:14px;margin:6px 0 4px;color:#172033;}
 .fc-fin-group-head {display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:6px;}
 .fc-fin-group-head .fc-fact {margin:0;}
-.fc-fin-group {font-size:var(--fc-type-group);line-height:var(--fc-leading-heading);font-weight:700;margin:6px 0 0;padding:0;color:#172033;}
+.fc-fin-group {font-size:var(--fc-type-group)!important;line-height:var(--fc-leading-heading)!important;font-weight:700!important;margin:6px 0 0!important;padding:0!important;color:#172033;}
 .fc-fin-cards {display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:18px;}
 .fc-fin-card {background:#fff;border:1px solid #dce4ed;border-radius:8px;padding:20px 24px;display:flex;flex-direction:column;gap:10px;min-width:0;}
 .fc-fin-card .fc-fact {margin:0;}
 .fc-fin-head {display:flex;justify-content:space-between;align-items:center;gap:10px;}
-.fc-fin-head h4 {font-size:var(--fc-type-subheading);line-height:var(--fc-leading-heading);font-weight:700;margin:0;padding:0;}
+.fc-fin-head h4 {font-size:var(--fc-type-subheading)!important;line-height:var(--fc-leading-heading)!important;font-weight:700!important;margin:0!important;padding:0!important;}
 .fc-fin-number {display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 12px;}
 .fc-fin-number .fc-value {margin:0;}
 .fc-fin-bar {padding-top:2px;}
@@ -1413,8 +1413,8 @@
 .fc-fin-trend {display:block;width:100%;max-height:160px;}
 .fc-fin-line {fill:none;stroke:#123564;stroke-width:2.5;stroke-linejoin:round;stroke-linecap:round;}
 .fc-fin-point {fill:#fff;stroke:#123564;stroke-width:2;} .fc-fin-point.last {fill:#123564;}
-.fc-fin-value {font-size:13px;font-weight:700;fill:#172033;} .fc-fin-year {font-size:12px;fill:#64748b;}
-.fc-fin-zero {stroke:#a52a2a;stroke-width:1;stroke-dasharray:4 4;} .fc-fin-zero-label {font-size:11px;fill:#a52a2a;}
+.fc-fin-value {font-size:var(--fc-type-note);font-weight:700;fill:#172033;} .fc-fin-year {font-size:var(--fc-type-label);fill:#64748b;}
+.fc-fin-zero {stroke:#a52a2a;stroke-width:1;stroke-dasharray:4 4;} .fc-fin-zero-label {font-size:var(--fc-type-label);fill:#a52a2a;}
 .fc-fin-capital {display:grid;grid-template-columns:minmax(200px,1fr) minmax(0,2fr);gap:16px 32px;align-items:start;}
 .fc-fin-status {font-size:23px;line-height:34px;font-weight:700;letter-spacing:-.5px;margin:0;color:#172033;}
 .fc-fin-capital .fc-stat-strip strong.negative {color:#a52a2a;}
