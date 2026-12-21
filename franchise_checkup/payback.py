@@ -6,12 +6,12 @@ import pandas as pd
 UNCERTAIN_MONTHS = 60
 
 
-def calc_payback_months(investment: float, profit: float) -> float:
+def calc_payback_months(investment: float, monthly_cash_flow: float) -> float:
     """Calculate the months needed to recover an investment.
 
     Args:
         investment: The total investment amount.
-        profit: The monthly net profit.
+        monthly_cash_flow: The monthly cash flow available for recovery.
 
     Returns:
         The payback period in months, or NaN if profit is not positive.
@@ -19,28 +19,25 @@ def calc_payback_months(investment: float, profit: float) -> float:
     Raises:
         None.
     """
-    if profit <= 0:
+    if monthly_cash_flow <= 0:
         return float("nan")
-    return investment / profit
+    return investment / monthly_cash_flow
 
 
-def calc_total_investment(
-    startup_cost: float, deposit: float, key_money: float
-) -> float:
-    """Calculate the total amount to recover: startup cost + deposit + key money.
+def calc_recovery_investment(startup_cost: float, key_money: float) -> float:
+    """Calculate the investment to recover: startup cost + key money.
 
     Args:
         startup_cost: The franchise startup cost.
-        deposit: The lease deposit.
         key_money: The key money paid for the store.
 
     Returns:
-        The total investment amount.
+        The investment amount to recover.
 
     Raises:
         None.
     """
-    return startup_cost + deposit + key_money
+    return startup_cost + key_money
 
 
 def calc_monthly_interest(loan_amount: float, loan_rate: float) -> float:
@@ -66,7 +63,7 @@ def simulate_payback(
 
     Args:
         disc_row: Franchise data containing startup cost and average annual sales.
-        user_input: User-provided deposit, key money, and loan details.
+        user_input: User-provided monthly rent, key money, and loan details.
         scenarios: Named scenarios containing sales factors and margins.
 
     Returns:
@@ -92,7 +89,7 @@ def simulate_payback(
     ):
         raise ValueError("창업비용 없음")
 
-    input_fields = ("deposit", "key_money", "loan_amount", "loan_rate")
+    input_fields = ("monthly_rent", "key_money", "loan_amount", "loan_rate")
     # 수정 1: user_input 값 누락 검증
     if any(user_input.get(field) is None for field in input_fields):
         raise ValueError("입력 누락")
@@ -102,8 +99,8 @@ def simulate_payback(
     if not scenarios:
         raise ValueError("시나리오 없음")
 
-    total_investment = calc_total_investment(
-        disc_row["startup_cost"], user_input["deposit"], user_input["key_money"]
+    recovery_investment = calc_recovery_investment(
+        disc_row["startup_cost"], user_input["key_money"]
     )
     monthly_interest = calc_monthly_interest(
         user_input["loan_amount"], user_input["loan_rate"]
@@ -112,19 +109,20 @@ def simulate_payback(
 
     rows = []
     for scenario, values in scenarios.items():
-        monthly_net_profit = (
+        monthly_cash_flow = (
             monthly_sales * values["sales_factor"] * values["margin"]
+            - user_input["monthly_rent"]
             - monthly_interest
         )
         payback_months = calc_payback_months(
-            total_investment, monthly_net_profit
+            recovery_investment, monthly_cash_flow
         )
         uncertain = math.isnan(payback_months) or payback_months > UNCERTAIN_MONTHS
 
         rows.append(
             {
                 "scenario": scenario,
-                "monthly_net_profit": round(monthly_net_profit, 1),
+                "monthly_cash_flow": round(monthly_cash_flow, 1),
                 # 수정 2: 불필요한 NaN 삼항식 단순화
                 "payback_months": round(payback_months, 1),
                 "uncertain": uncertain,
@@ -135,7 +133,7 @@ def simulate_payback(
         rows,
         columns=[
             "scenario",
-            "monthly_net_profit",
+            "monthly_cash_flow",
             "payback_months",
             "uncertain",
         ],

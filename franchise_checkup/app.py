@@ -38,7 +38,7 @@ from franchise_checkup.ui_backend import Backend
 
 logger = logging.getLogger(__name__)
 DISCLAIMER = "이 서비스는 공개 자료와 가정에 기반한 참고 정보를 제공하며, 기업의 건전성·부실 가능성 또는 투자 적합성을 보증하지 않습니다."
-STATUS_LABELS = {"recoverable": f"{UNCERTAIN_MONTHS}개월 이내", "long_term": f"회수 불확실 ({UNCERTAIN_MONTHS}개월 초과)", "unrecoverable": "회수 불가 (월 순이익 0 이하)"}
+STATUS_LABELS = {"recoverable": f"{UNCERTAIN_MONTHS}개월 이내", "long_term": f"회수 불확실 ({UNCERTAIN_MONTHS}개월 초과)", "unrecoverable": "회수 불가 (월 현금흐름 0 이하)"}
 LEVELS = {"낮음": ("low", "낮음"), "보통": ("medium", "보통"), "높음": ("high", "높음"), "자료 확인 필요": ("unknown", "자료 확인 필요"), "판정 불가": ("unknown", "자료 확인 필요"), "확인 필요": ("unknown", "자료 확인 필요"), "해당 없음": ("unknown", "해당 없음")}
 METRICS = ("부채비율", "영업이익률", "자본잠식", "계약 해지율")
 
@@ -90,7 +90,7 @@ def describe_payback(months, uncertain=None, profit=None) -> str:
     value = finite(months)
     if value is None:
         net_profit = finite(profit)
-        return "회수 불가 (월 순이익 0 이하)" if net_profit is not None and net_profit <= 0 else "회수 기간 확인 필요"
+        return "회수 불가 (월 현금흐름 0 이하)" if net_profit is not None and net_profit <= 0 else "회수 기간 확인 필요"
     # Respect the backend's unrounded classification when available.
     if uncertain is not None and not pd.isna(uncertain):
         is_uncertain = bool(uncertain)
@@ -385,6 +385,46 @@ def signal_html(signal: dict, year, compact: bool = False) -> str:
         rule += " 필요한 자료가 없으면 임의로 등급을 부여하지 않습니다."
     rule_html = f'<p class="fc-metric-note"><b>적용 기준:</b> {escape(rule)}</p>' if rule else ""
     return f'<article class="fc-report-metric"><div><h3>{escape(item)}</h3><div class="fc-value">{escape(value)}</div><p class="fc-metric-level">검토 필요도 <span class="fc-level {tone}">{escape(level)}</span></p>{comp}</div><div class="fc-report-copy"><h4>{escape(meaning)}</h4><p>{escape(explanation)}</p><p class="fc-metric-note"><b>판정 근거:</b> {escape(signal.get("reason") or "자료 확인 필요")}</p>{rule_html}<div class="fc-review-tip"><b>가맹점주라면 무엇을 확인해야 할까요?</b><p>{escape(tip)}</p></div></div></article>'
+
+
+def signal_summary_guidance(signal: dict) -> str:
+    """Translate a flagged financial fact into a concrete follow-up action."""
+    item = str(signal.get("item", ""))
+    level = str(signal.get("level", ""))
+    value = finite(signal.get("value"))
+    if item == "부채비율":
+        return "최근 3개년 부채비율 추이와 부채 증가 원인을 보고, 단기차입금 만기와 영업현금흐름으로 상환 부담을 감당할 수 있는지 확인하세요."
+    if item == "영업이익률":
+        if level == "높음" or (value is not None and value < 0):
+            return "최근 3개년 영업손실이 이어졌는지와 적자 원인을 확인하고, 본사가 공시한 비용 절감·수익성 개선 계획이 있는지 확인하세요."
+        return "최근 3개년 영업이익률이 회복 중인지 확인하고, 원재료비·인건비 등 비용 증가가 일시적인지 구조적인지 살펴보세요."
+    if item == "자본잠식":
+        return "최근 자본총계 변화와 누적 손실 원인을 확인하고, 증자 등 자본잠식 해소 계획과 감사보고서의 계속기업 관련 내용을 확인하세요."
+    return "최근 연도 추이와 원자료를 함께 확인하고, 일시적인 변화인지 반복되는 문제인지 살펴보세요."
+
+
+def diagnosis_summary_html(signals: dict[str, dict], diagnosis: dict) -> str:
+    flagged = [
+        signal for signal in signals.values()
+        if signal.get("item") in ("부채비율", "영업이익률", "자본잠식")
+        and signal.get("level") in ("보통", "높음")
+    ]
+    if not flagged:
+        reason = diagnosis.get("overall_reason") or "종합 판정의 세부 근거를 확인해 주세요."
+        return (
+            '<div class="fc-summary-action">'
+            f'<p class="fc-summary-observation">{escape(reason)}</p>'
+            '<p class="fc-summary-next"><b>다음 확인:</b> 현재 판정만으로 안전성을 보장할 수 없으므로 최근 3개년 추이와 감사·계약 원문을 함께 확인하세요.</p>'
+            '</div>'
+        )
+    return "".join(
+        '<div class="fc-summary-action">'
+        f'<h4>{escape(signal.get("item") or "재무 지표")}</h4>'
+        f'<p class="fc-summary-observation">{escape(signal.get("reason") or "판정 근거 확인 필요")}</p>'
+        f'<p class="fc-summary-next"><b>다음 확인:</b> {escape(signal_summary_guidance(signal))}</p>'
+        '</div>'
+        for signal in flagged
+    )
 
 
 def show_signal(signal: dict, year) -> None:
@@ -1641,14 +1681,9 @@ def show_diagnosis(diagnosis: dict, available: dict, disclosure=None, financials
     signals = {x.get("item"): x for x in diagnosis.get("signals", []) if isinstance(x, dict)}
     level = diagnosis.get("overall_level") or diagnosis.get("overall_review_priority") or "자료 확인 필요"
     tone, label = LEVELS.get(str(level), ("unknown", "자료 확인 필요"))
-    reasons = [x.get("reason") 
-               or f'{x.get("item")}: 판정 근거 확인 필요'
-               for x in signals.values()
-               if x.get("item") in ("부채비율", "영업이익률", "자본잠식")
-               and x.get("level") in ("보통", "높음")
-               ]
+    summary_html = diagnosis_summary_html(signals, diagnosis)
     with st.container(key="diagnosis_summary_group"):
-        st.markdown(f'<div id="diagnosis-summary" class="fc-report-summary fc-summary-grid"><div><h3>종합 검토 필요도</h3><span class="fc-level {tone}">{escape(label)}</span></div><div><h3>핵심 확인 사항</h3>' + ''.join(f'<p>{escape(r)}</p>' for r in (reasons or [diagnosis.get("overall_reason") or "종합 판정의 세부 근거를 확인해 주세요."])) + '</div></div>', unsafe_allow_html=True)
+        st.markdown(f'<div id="diagnosis-summary" class="fc-report-summary fc-summary-grid"><div><h3>종합 검토 필요도</h3><span class="fc-level {tone}">{escape(label)}</span></div><div><h3>핵심 확인 사항</h3>{summary_html}</div></div>', unsafe_allow_html=True)
         priority = diagnosis.get("review_priority") or {}
         st.caption(priority.get("notice") or "검토 필요도는 프로젝트 내부 참고 기준이며 공식 신용등급이 아닙니다.")
     warnings = list(dict.fromkeys([*diagnosis.get("warnings", []), *diagnosis.get("freshness", [])]))
@@ -1842,7 +1877,7 @@ def investment_inputs(backend: Backend, tables: dict, brand: str):
         previous = {}
     # Keep model state separate from temporary Streamlit widget keys (widget cleanup on navigation).
     default_region = "서울특별시" if "서울특별시" in regions else regions[0]
-    defaults = {"region": previous.get("region", default_region), "deposit": previous.get("deposit", 0.0), "key_money": previous.get("key_money", 0.0), "loan_amount": previous.get("loan_amount", 0.0), "loan_rate": previous.get("loan_rate", 0.0)}
+    defaults = {"region": previous.get("region", default_region), "monthly_rent": previous.get("monthly_rent", 0.0), "key_money": previous.get("key_money", 0.0), "loan_amount": previous.get("loan_amount", 0.0), "loan_rate": previous.get("loan_rate", 0.0)}
     brand_key = hashlib.sha256(brand.encode()).hexdigest()[:12]
     def key(field):
         return f"ui_invest_{brand_key}_{field}"
@@ -1850,7 +1885,7 @@ def investment_inputs(backend: Backend, tables: dict, brand: str):
         defaults["region"] = default_region
     if key("region") not in ss or ss[key("region")] not in regions:
         ss[key("region")] = defaults["region"]
-    amount_fields = ("deposit", "key_money", "loan_amount")
+    amount_fields = ("monthly_rent", "key_money", "loan_amount")
     for field in amount_fields:
         widget_key = key(field + "_text")
         if widget_key not in ss:
@@ -1870,7 +1905,7 @@ def investment_inputs(backend: Backend, tables: dict, brand: str):
         with st.container(key="investment_amounts"):
             cols = st.columns(4, gap="small")
             for col, field, label in zip(cols[:3], amount_fields, (
-                "임차 보증금 (만원)", "영업 권리금 (만원)", "창업 대출금 (만원)",
+                "월 임대료 (만원)", "영업 권리금 (만원)", "창업 대출금 (만원)",
             )):
                 with col:
                     widget_key = key(field + "_text")
@@ -1888,7 +1923,7 @@ def investment_inputs(backend: Backend, tables: dict, brand: str):
             st.markdown(
                 '<div class="fc-default-investment-notice">'
                 '<strong>기본 투자 조건에 따른 참고 계산</strong>'
-                '<p>현재 임차 보증금, 권리금 및 대출 비용을 '
+                '<p>현재 월 임대료, 권리금 및 대출 비용을 '
                 '모두 0원으로 가정하여 계산하고 있습니다. '
                 '실제 창업 계획에 맞게 투자 조건을 수정해 주세요.</p>'
                 '</div>',
@@ -1900,7 +1935,7 @@ def investment_inputs(backend: Backend, tables: dict, brand: str):
 
 def show_simulation(result: dict) -> None:
     diagnosis_heading("02", "투자 시뮬레이션", "현재 투자 조건에 대한 가정 기반 참고값입니다.")
-    stat_strip([("총 투자금", format_money(result.get("total_investment"))), ("공시 창업비용", format_money(result.get("startup_cost"))), ("월 이자 비용", format_money(result.get("monthly_interest"))), ("연평균 기준 매출", format_money((result.get("avg_sales_info") or {}).get("value")))])
+    stat_strip([("회수 대상 투자비", format_money(result.get("recovery_investment"))), ("공시 창업비용", format_money(result.get("startup_cost"))), ("월 임대료", format_money((st.session_state.get("user_input") or {}).get("monthly_rent"))), ("월 이자 비용", format_money(result.get("monthly_interest"))), ("연평균 기준 매출", format_money((result.get("avg_sales_info") or {}).get("value")))])
     sales = result.get("avg_sales_info") or {}
     if sales.get("basis"):
         basis = str(sales["basis"])
@@ -1909,7 +1944,7 @@ def show_simulation(result: dict) -> None:
     for warning in result.get("warnings", []):
         st.warning(str(warning))
     frame = result.get("payback_df")
-    required = {"scenario", "monthly_net_profit", "payback_months"}
+    required = {"scenario", "monthly_cash_flow", "payback_months"}
     if not isinstance(frame, pd.DataFrame) or frame.empty or not required.issubset(frame.columns):
         st.warning("유효한 시나리오 결과가 없습니다.")
         return
@@ -1928,8 +1963,8 @@ def show_simulation(result: dict) -> None:
         label = "회수 불가" if status_key == "unrecoverable" else f"{months:,.1f}개월" if months is not None and months >= 0 else "자료 확인 필요"
         assumption = scenarios.get(name, {})
         factor, margin = finite(assumption.get("sales_factor")), finite(assumption.get("margin"))
-        assumptions = f"매출 {format_percent(100*factor)} · 순이익률 {format_percent(100*margin)}" if factor is not None and margin is not None else "계산 가정 확인 필요"
-        cards.append(f'<article class="fc-sim-card is-{status_tone}"><h3>{escape(scenario)} 시나리오</h3><strong class="fc-sim-months">{escape(label)}</strong><p class="fc-sim-assumption">{escape(assumptions)}</p><p class="fc-sim-profit">월 예상 순이익 <strong>{escape(format_money(row["monthly_net_profit"]))}</strong></p><p class="fc-sim-status">{escape(status)}</p></article>')
+        assumptions = f"매출 {format_percent(100*factor)} · 임대료·이자 차감 전 이익률 {format_percent(100*margin)}" if factor is not None and margin is not None else "계산 가정 확인 필요"
+        cards.append(f'<article class="fc-sim-card is-{status_tone}"><h3>{escape(scenario)} 시나리오</h3><strong class="fc-sim-months">{escape(label)}</strong><p class="fc-sim-assumption">{escape(assumptions)}</p><p class="fc-sim-profit">월 예상 현금흐름 <strong>{escape(format_money(row["monthly_cash_flow"]))}</strong></p><p class="fc-sim-status">{escape(status)}</p></article>')
         chart_rows.append((name, months, label, row.get("status")))
     st.markdown('<div class="fc-sim-cards">' + ''.join(cards) + '</div>', unsafe_allow_html=True)
     valid_months = [m for _, m, _, status in chart_rows
@@ -2037,11 +2072,11 @@ def show_simulation(result: dict) -> None:
             period = f"{months:,.1f}개월" if months is not None and months >= 0 else "회수 불가" if row.get("status") == "unrecoverable" else "확인 필요"
             table.append([name, format_percent(100*factor) if factor is not None else "확인 필요",
                           format_percent(100*margin) if margin is not None else "확인 필요",
-                          format_money(row.get("monthly_net_profit")), period,
+                          format_money(row.get("monthly_cash_flow")), period,
                           STATUS_LABELS.get(row.get("status"), "자료 확인 필요")])
-        render_report_table(pd.DataFrame(table, columns=["시나리오", "기준 매출 대비", "순이익률 가정", "월 예상 순이익", "예상 회수 기간", "회수 판단"]))
-        st.markdown('<div class="fc-sim-notes"><p>위 매출 배율과 순이익률은 실제 업종 평균이나 개별 점포의 예상 수익률이 아니라 프로젝트 팀이 설정한 가정값입니다.</p><p>총 투자금은 기본 창업비용, 보증금, 권리금의 합입니다. 월 이자를 비용으로 반영하며 대출 원금 상환 일정은 포함하지 않습니다. 세금 등 실제 영업 조건과 다를 수 있습니다.</p>'
-                    f'<p>월 순이익이 양수이면 총 투자금을 월 순이익으로 나누어 회수 기간을 계산합니다. {UNCERTAIN_MONTHS}개월을 초과하면 회수 불확실로 분류하지만 계산값은 표시합니다. 월 순이익이 0 이하이면 회수 기간을 계산할 수 없어 회수 불가로 표시합니다. {UNCERTAIN_MONTHS}개월 기준은 프로젝트 내부 참고 규칙이며 투자 성공 가능성을 의미하지 않습니다.</p></div>', unsafe_allow_html=True)
+        render_report_table(pd.DataFrame(table, columns=["시나리오", "기준 매출 대비", "임대료·이자 차감 전 이익률 가정", "월 예상 현금흐름", "예상 회수 기간", "회수 판단"]))
+        st.markdown('<div class="fc-sim-notes"><p>위 매출 배율과 이익률은 실제 업종 평균이나 개별 점포의 예상 수익률이 아니라 프로젝트 팀이 설정한 가정값입니다. 이익률을 적용한 금액에서 입력한 월 임대료와 월 이자를 차감해 월 현금흐름을 계산합니다.</p><p>회수 대상 투자비는 공시 창업비용과 권리금의 합입니다. 대출 원금 상환 일정과 세금 등은 반영하지 않아 실제 영업 조건과 다를 수 있습니다.</p>'
+                    f'<p>월 현금흐름이 양수이면 회수 대상 투자비를 월 현금흐름으로 나누어 회수 기간을 계산합니다. {UNCERTAIN_MONTHS}개월을 초과하면 회수 불확실로 분류하지만 계산값은 표시합니다. 월 현금흐름이 0 이하이면 회수 기간을 계산할 수 없어 회수 불가로 표시합니다. {UNCERTAIN_MONTHS}개월 기준은 프로젝트 내부 참고 규칙이며 투자 성공 가능성을 의미하지 않습니다.</p></div>', unsafe_allow_html=True)
 
 
 def report_button(backend, available):
@@ -2101,15 +2136,15 @@ def show_report(backend: Backend, available: dict) -> None:
             st.markdown('<h3 class="fc-h3">보고서에 적용된 입력 조건</h3>', unsafe_allow_html=True)
         with c2:
             st.button("조건 수정", key="ui_edit_conditions", on_click=set_investment_view, args=("simulation",), use_container_width=True)
-        stat_strip([("창업 예정 지역",raw.get("region","확인 필요")),("보증금",format_money(raw.get("deposit"))),("권리금",format_money(raw.get("key_money"))),("대출금",format_money(raw.get("loan_amount"))),("대출 금리",format_percent(raw.get("loan_rate")))])
+        stat_strip([("창업 예정 지역",raw.get("region","확인 필요")),("월 임대료",format_money(raw.get("monthly_rent"))),("권리금",format_money(raw.get("key_money"))),("대출금",format_money(raw.get("loan_amount"))),("대출 금리",format_percent(raw.get("loan_rate")))])
     if ss["report_status"] == "mock":
         st.caption("[MOCK] 디자인 확인용 가상 보고서입니다." if backend.preview else "[MOCK] 실제 AI 호출 대신 테스트용 응답을 사용한 보고서입니다.")
     result = ss["simulation_result"] or {}
     frame = result.get("payback_df")
     avg = next((r for r in frame.to_dict("records") if r.get("scenario") in ("평균","기준")), {}) if isinstance(frame,pd.DataFrame) else {}
     months = finite(avg.get("payback_months"))
-    months_label = f"{months:,.1f}개월" if months is not None else "회수 불가" if finite(avg.get("monthly_net_profit")) is not None and float(avg["monthly_net_profit"]) <= 0 else "자료 확인 필요"
-    stats = [("총 투자금",format_money(result.get("total_investment"))),("월 이자 비용",format_money(result.get("monthly_interest"))),("평균 시나리오 회수 기간",months_label)]
+    months_label = f"{months:,.1f}개월" if months is not None else "회수 불가" if finite(avg.get("monthly_cash_flow")) is not None and float(avg["monthly_cash_flow"]) <= 0 else "자료 확인 필요"
+    stats = [("회수 대상 투자비",format_money(result.get("recovery_investment"))),("월 임대료",format_money(raw.get("monthly_rent"))),("월 이자 비용",format_money(result.get("monthly_interest"))),("평균 시나리오 회수 기간",months_label)]
     stats_html = ''.join(f'<div><small>{escape(k)}</small><strong>{escape(v)}</strong></div>' for k,v in stats)
     headline, common_risks = state_ops.report_summary_parts(report)
     risks_html = ("<h3>브랜드 공통 진단에서 확인한 사항</h3>" + "".join(
@@ -2199,7 +2234,7 @@ def investment_page(backend, tables, diagnosis, available):
                 else:
                     data_messages.append(str(message))
             for field, messages in input_messages.items():
-                if field in ("deposit", "key_money", "loan_amount") and raw.get(field) is None:
+                if field in ("monthly_rent", "key_money", "loan_amount") and raw.get(field) is None:
                     error_slots[field].error("0 이상의 정수 금액을 입력해 주세요.")
                 else:
                     error_slots[field].error(" · ".join(messages))

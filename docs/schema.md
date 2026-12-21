@@ -36,7 +36,7 @@ def run_checkup(
 |---|---|---|
 | `brand` | str | 브랜드명 |
 | `region` | str | 지역명 (지역 평균 매출 선택에 사용) |
-| `deposit` | float | 보증금 (만원) |
+| `monthly_rent` | float | 월 임대료 (만원) |
 | `key_money` | float | 권리금 (만원) |
 | `loan_amount` | float | 대출금 (만원) |
 | `loan_rate` | float | 대출 금리(%) |
@@ -77,7 +77,7 @@ def run_checkup(
 | `audit_text` | str \| None | 감사보고서 주석 원문 |
 | `clause_text` | str \| None | 계약 조항 원문 |
 | `avg_sales_info` | dict \| None | `value`(평균 매출), `basis`(지역명 또는 `"전국"`) |
-| `payback_df` | DataFrame \| None | 컬럼: `scenario`, `monthly_net_profit`, `payback_months`, `uncertain` |
+| `payback_df` | DataFrame \| None | 컬럼: `scenario`, `monthly_cash_flow`, `payback_months`, `uncertain` |
 | `report` | dict \| None | `summary`(str), `checklist`(list[str]) |
 | `warnings` | list[str] | 자료 누락·중복 등 진행 중 수집된 경고 |
 

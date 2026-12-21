@@ -48,7 +48,7 @@ try:
     )
     from franchise_checkup.payback import (
         calc_monthly_interest,
-        calc_total_investment,
+        calc_recovery_investment,
         simulate_payback,
     )
     _ANALYSIS_IMPORT_ERROR: ImportError | None = None
@@ -56,7 +56,7 @@ except ImportError as error:
     # Some working branches do not yet contain these modules. Keep the app
     # importable so it can show a useful message instead of crashing at import.
     simulate_payback = None
-    calc_total_investment = None
+    calc_recovery_investment = None
     calc_monthly_interest = None
     calc_financial_ratios = None
     calc_termination_rate = None
@@ -83,7 +83,7 @@ PAYBACK_SCENARIOS = {
 }
 
 USER_INPUT_KEYS = (
-    "brand", "region", "deposit", "key_money", "loan_amount", "loan_rate", "user_type",
+    "brand", "region", "monthly_rent", "key_money", "loan_amount", "loan_rate", "user_type",
 )
 
 
@@ -794,7 +794,7 @@ def run_checkup(
             )
             payback_input = {
                 key: user_input[key]
-                for key in ("deposit", "key_money", "loan_amount", "loan_rate")
+                for key in ("monthly_rent", "key_money", "loan_amount", "loan_rate")
             }
             payback_disc = {
                 **disc_row,
@@ -832,7 +832,7 @@ def run_checkup(
 # --- 투자 시뮬레이션 독립 실행 (15주차 Must 2) ---------------------------------
 
 SIMULATION_INPUT_LABELS = {
-    "deposit": "임차 보증금",
+    "monthly_rent": "월 임대료",
     "key_money": "영업 권리금",
     "loan_amount": "창업 대출금",
     "loan_rate": "대출 금리",
@@ -933,12 +933,12 @@ def run_investment_simulation(
     Args:
         brand_data: prepare_simulation_data()의 반환값. year, disc_row,
             region_rows가 필요하다.
-        user_input: region, deposit, key_money, loan_amount, loan_rate가 필요하다.
+        user_input: region, monthly_rent, key_money, loan_amount, loan_rate가 필요하다.
             brand, user_type은 있어도 사용하지 않는다.
 
     Returns:
         ok(bool), payback_df(simulate_payback의 4개 열 + status 열, 실패 시 None),
-        avg_sales_info({value, basis} 또는 None), total_investment,
+        avg_sales_info({value, basis} 또는 None), recovery_investment,
         monthly_interest(계산 불가 시 None), errors(list of {source, field,
         message}; source는 "input" 또는 "data")를 담은 dict.
         status는 "recoverable" | "long_term" | "unrecoverable"이다.
@@ -1010,11 +1010,9 @@ def run_investment_simulation(
             ))
 
     # 3) 계산 가능한 값은 오류가 있어도 채운다.
-    total_investment = None
-    if startup_cost is not None and "deposit" in values and "key_money" in values:
-        total_investment = calc_total_investment(
-            startup_cost, values["deposit"], values["key_money"]
-        )
+    recovery_investment = None
+    if startup_cost is not None and "key_money" in values:
+        recovery_investment = calc_recovery_investment(startup_cost, values["key_money"])
     monthly_interest = None
     if "loan_amount" in values and "loan_rate" in values:
         monthly_interest = calc_monthly_interest(values["loan_amount"], values["loan_rate"])
@@ -1023,7 +1021,7 @@ def run_investment_simulation(
         "ok": False,
         "payback_df": None,
         "avg_sales_info": avg_sales_info,
-        "total_investment": total_investment,
+        "recovery_investment": recovery_investment,
         "monthly_interest": monthly_interest,
         "errors": errors,
     }
@@ -1064,7 +1062,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="프랜차이즈 재무 건강검진 파이프라인")
     parser.add_argument("--brand", help="브랜드명 (기본: 공통 브랜드 중 첫 번째)")
     parser.add_argument("--region", help="지역명 (기본: 첫 번째 지역)")
-    parser.add_argument("--deposit", type=float, default=2000)
+    parser.add_argument("--monthly-rent", type=float, default=0)
     parser.add_argument("--key-money", type=float, default=3000)
     parser.add_argument("--loan-amount", type=float, default=5000)
     parser.add_argument("--loan-rate", type=float, default=5.2)
@@ -1080,7 +1078,7 @@ def main(argv: list[str] | None = None) -> int:
         result = run_checkup({
             "brand": args.brand or brands[0],
             "region": args.region or regions[0],
-            "deposit": args.deposit,
+            "monthly_rent": args.monthly_rent,
             "key_money": args.key_money,
             "loan_amount": args.loan_amount,
             "loan_rate": args.loan_rate,

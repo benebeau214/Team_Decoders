@@ -24,13 +24,13 @@
 | --- | --- |
 | 브랜드 | DEMO_치킨왕 |
 | 지역 | 부산광역시 |
-| 보증금 | 2000 |
+| 월 임대료 | 200 |
 | 권리금 | 3000 |
 | 대출금 | 0 |
 | 대출 금리 | 0 |
 | 사용자 유형 | 예비 |
 
-백엔드 직접 실행(`python -m franchise_checkup.pipeline --brand DEMO_치킨왕 --region 부산광역시 --loan-amount 0 --loan-rate 0`, `USE_MOCK=true`) 결과는 다음과 같다. 화면의 값이 이와 다르면 UI 연결 과정의 문제로 본다.
+백엔드 직접 실행(`python -m franchise_checkup.pipeline --brand DEMO_치킨왕 --region 부산광역시 --monthly-rent 200 --loan-amount 0 --loan-rate 0`, `USE_MOCK=true`) 결과는 다음과 같다. 화면의 값이 이와 다르면 UI 연결 과정의 문제로 본다.
 
 - 기준연도 2024, 위험 신호 4개 항목 모두 정상 (부채비율 75.0, 영업이익률 8.0, 계약 해지율 5.0)
 - 회수 기간: 보수 176.6개월(불확실), 평균 70.7개월(불확실), 낙관 39.3개월

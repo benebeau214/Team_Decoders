@@ -109,7 +109,7 @@ def _analysis_prompt(
         "- signals: 부채비율, 자본잠식, 영업이익률, 계약 해지율의 "
         "분석 결과입니다. 각 항목의 item, level, value, reason을 "
         "확인하여 설명하세요.\n"
-        "- payback: 보수·평균·낙관 시나리오별 월 순이익, 회수 기간, "
+        "- payback: 보수·평균·낙관 시나리오별 월 현금흐름, 회수 기간, "
         "불확실성 표시가 포함된 DataFrame입니다.\n"
         "- document_review: 정보공개서와 감사보고서의 불일치 및 "
         "확인 사항입니다. issue와 evidence가 제공되면 이를 바탕으로 "
@@ -123,7 +123,7 @@ def _analysis_prompt(
         "4. payback의 uncertain 표시를 반영하고, 회수 기간을 "
         "임의로 추정하지 마세요.\n"
         "5. 회수 기간이 null이면 0개월로 표현하지 마세요. "
-        "월 순이익 등 함께 제공된 결과를 고려해 설명하고, "
+        "월 현금흐름 등 함께 제공된 결과를 고려해 설명하고, "
         "의미를 판단할 수 없다면 확인 필요로 안내하세요.\n"
         "6. DataFrame 자체가 비어 있는 경우와 특정 시나리오의 "
         "회수 기간만 null인 경우를 구분하세요.\n"
@@ -284,13 +284,13 @@ _REPORT_MONEY = re.compile(
 _REPORT_PERCENT = re.compile(rf"({_NUMBER_TOKEN})\s*(?:%|퍼센트)")
 _REPORT_MONTHS = re.compile(rf"({_NUMBER_TOKEN})\s*개월")
 _INTERNAL_REPORT_TERMS = re.compile(
-    r"\b(?:uncertain_months|startup_cost|total_investment|monthly_interest|review_flags|"
+    r"\b(?:uncertain_months|startup_cost|recovery_investment|monthly_interest|review_flags|"
     r"recoverable|long_term|unrecoverable|llm_error|validation_error|parse_error)\b"
 )
 _PUBLIC_REPORT_TERMS = {
     "uncertain_months": "장기 회수",
     "startup_cost": "공시 창업비용",
-    "total_investment": "총투자금",
+    "recovery_investment": "회수 대상 투자비",
     "monthly_interest": "월 이자",
     "review_flags": "문서 확인 사항",
     "recoverable": "회수 가능",
@@ -426,8 +426,10 @@ def _trusted_context_sentence(category: str, data: dict) -> str:
     display = data["display_values"]
     conditions = data["user_input"]
     facts = []
-    if display.get("total_investment") is not None:
-        facts.append(f"총투자금 {display['total_investment']}만 원")
+    if display.get("recovery_investment") is not None:
+        facts.append(f"회수 대상 투자비 {display['recovery_investment']}만 원")
+    if conditions.get("monthly_rent", 0) > 0:
+        facts.append(f"월 임대료 {display['monthly_rent']}만 원")
     if conditions.get("loan_amount", 0) > 0:
         facts.append(
             f"대출금 {display['loan_amount']}만 원(연 {display['loan_rate']}%)"
@@ -601,16 +603,16 @@ def _build_evidence_facts(data: dict) -> dict[str, str]:
     conditions = data["user_input"]
     display = data["display_values"]
     add(f"선택 지역: {conditions['region']}")
-    add(f"입력 보증금: {display['deposit']}만 원")
+    add(f"입력 월 임대료: {display['monthly_rent']}만 원")
     add(f"입력 권리금: {display['key_money']}만 원")
     add(f"입력 대출금: {display['loan_amount']}만 원")
     add(f"입력 대출 금리: 연 {display['loan_rate']}%")
     if display.get("startup_cost") is not None:
         add(f"공시 창업비용: {display['startup_cost']}만 원")
-    if display.get("total_investment") is not None:
+    if display.get("recovery_investment") is not None:
         add(
-            f"계산된 총투자금: {display['total_investment']}만 원 "
-            "(공시 창업비용 + 입력 보증금 + 권리금; 대출금은 자금 조달 수단이므로 별도 가산하지 않음)"
+            f"계산된 회수 대상 투자비: {display['recovery_investment']}만 원 "
+            "(공시 창업비용 + 입력 권리금; 대출금은 자금 조달 수단이므로 별도 가산하지 않음)"
         )
     if display.get("monthly_interest") is not None:
         add(f"계산된 월 이자: {display['monthly_interest']}만 원 (대출금 × 연 금리 ÷ 12, 금리는 비율로 환산)")
@@ -634,8 +636,8 @@ def _build_evidence_facts(data: dict) -> dict[str, str]:
             "회수 불가" if row.get("status") == "unrecoverable"
             else f"예상 회수 기간 {_format_report_value(float(months))}개월"
         )
-        if row.get("monthly_net_profit_display") is not None:
-            parts.append(f"월 예상 순이익 {row['monthly_net_profit_display']}만 원")
+        if row.get("monthly_cash_flow_display") is not None:
+            parts.append(f"월 예상 현금흐름 {row['monthly_cash_flow_display']}만 원")
         parts.append(status_labels.get(row.get("status"), "자료 확인 필요"))
         add(" · ".join(parts))
 
@@ -803,20 +805,20 @@ def _validate_report_grounding(report: dict, data: dict, serialized: str) -> Non
         )
 
     money_values: set[Decimal] = set()
-    for key in ("startup_cost", "total_investment", "monthly_interest"):
+    for key in ("startup_cost", "recovery_investment", "monthly_interest"):
         money_values.update(_money_value_variants(data.get(key)))
     money_values.update(
         Decimal(str(data["display_values"][key]).replace(",", "")) * 10_000
-        for key in ("startup_cost", "total_investment", "monthly_interest", "avg_annual_sales")
+        for key in ("startup_cost", "recovery_investment", "monthly_interest", "avg_annual_sales")
         if data["display_values"].get(key) is not None
     )
-    for key in ("deposit", "key_money", "loan_amount"):
+    for key in ("monthly_rent", "key_money", "loan_amount"):
         money_values.update(_money_value_variants(data["user_input"][key]))
     avg_sales_info = data.get("avg_sales_info")
     if isinstance(avg_sales_info, dict):
         money_values.update(_money_value_variants(avg_sales_info.get("value")))
     for row in data["scenarios"]:
-        money_values.update(_money_value_variants(row.get("monthly_net_profit")))
+        money_values.update(_money_value_variants(row.get("monthly_cash_flow")))
     for match in _REPORT_MONEY.finditer(report_text):
         normalized = _money_match_in_won(match)
         if normalized not in money_values:
@@ -868,7 +870,7 @@ def _validate_report_grounding(report: dict, data: dict, serialized: str) -> Non
 def _correct_source_value_mentions(report: dict, data: dict) -> dict:
     """LLM의 파생 계산은 허용하고 원본값을 직접 잘못 인용한 표현만 교정한다.
 
-    총투자금·입력 조건·재무비율·시나리오 회수기간처럼 Python이 이미 제공한
+    회수 대상 투자비·입력 조건·재무비율·시나리오 회수기간처럼 Python이 이미 제공한
     값의 직접 인용만 확인한다. 대출 비중, 연간 이자 등 LLM이 공급값으로 새로
     계산한 수치는 이 함수의 검증 대상이 아니다.
     """
@@ -880,8 +882,8 @@ def _correct_source_value_mentions(report: dict, data: dict) -> dict:
 
     money_specs = [
         (r"공시\s*창업비용", data.get("startup_cost")),
-        (r"총\s*투자금", data.get("total_investment")),
-        (r"보증금", data["user_input"].get("deposit")),
+        (r"회수\s*대상\s*투자비", data.get("recovery_investment")),
+        (r"월\s*임대료", data["user_input"].get("monthly_rent")),
         (r"권리금", data["user_input"].get("key_money")),
         (r"대출금", data["user_input"].get("loan_amount")),
         (r"월\s*이자(?:\s*(?:비용|부담))?", data.get("monthly_interest")),
@@ -1010,24 +1012,24 @@ def _rule_based_personal_report(data: dict, headline: str) -> dict:
             "category": "투자",
             "factor": "내 대출 조건에서 상환 부담은 어떻게 확인하나요?",
             "impact": (
-                "대출금은 총투자금을 마련하는 자금 조달 수단으로 총투자금에 별도로 더하지 않습니다. "
+                "대출금은 회수 대상 투자비를 마련하는 자금 조달 수단으로 회수 대상 투자비에 별도로 더하지 않습니다. "
                 "시뮬레이션에는 월 이자 비용이 반영되며, 상환 일정에 따라 운영에 쓸 수 있는 자금이 줄어들 수 있습니다."
             ),
             "evidence": loan_evidence,
             "questions": ["거치 기간과 원리금 상환 일정은 어떻게 되나요?"],
         })
-    if conditions["deposit"] > 0 or conditions["key_money"] > 0:
+    if conditions["monthly_rent"] > 0 or conditions["key_money"] > 0:
         investment_evidence = (
-            f"입력 보증금 {display['deposit']}만 원, 권리금 {display['key_money']}만 원"
+            f"입력 월 임대료 {display['monthly_rent']}만 원, 권리금 {display['key_money']}만 원"
         )
-        if data["total_investment"] is not None:
-            investment_evidence += f", 계산된 총투자금 {display['total_investment']}만 원"
+        if data["recovery_investment"] is not None:
+            investment_evidence += f", 계산된 회수 대상 투자비 {display['recovery_investment']}만 원"
         review_items.append({
             "category": "투자",
-            "factor": "내 보증금과 권리금의 반환 조건은 무엇인가요?",
-            "impact": "보증금과 권리금의 반환 조건에 따라 필요한 초기 자금이 달라집니다.",
+            "factor": "월 임대료와 권리금이 회수 계획에 어떤 영향을 주나요?",
+            "impact": "월 임대료는 매달 현금흐름에서 차감되고 권리금은 회수 대상 투자비에 포함되므로, 매출이 줄어드는 기간의 부담을 함께 확인해야 합니다.",
             "evidence": investment_evidence,
-            "questions": ["보증금의 반환 조건과 권리금 회수 가능성은 어떻게 확인하나요?"],
+            "questions": ["월 임대료 외 관리비와 추가 고정비는 얼마이며 권리금 회수 조건은 무엇인가요?"],
         })
     periods = []
     for row in data["scenarios"]:
@@ -1340,16 +1342,16 @@ def write_personalized_report(
         "scenarios": [] if missing_simulation else payback_df.to_dict(orient="records"),
         "avg_sales_info": simulation.get("avg_sales_info"),
         "startup_cost": simulation.get("startup_cost"),
-        "total_investment": simulation.get("total_investment"),
+        "recovery_investment": simulation.get("recovery_investment"),
         "monthly_interest": simulation.get("monthly_interest"),
         "uncertain_months": UNCERTAIN_MONTHS,
     })
     data["display_values"] = {
         key: _format_report_value(value)
         for key, value in {
-            **{key: conditions[key] for key in ("deposit", "key_money", "loan_amount", "loan_rate")},
+            **{key: conditions[key] for key in ("monthly_rent", "key_money", "loan_amount", "loan_rate")},
             "startup_cost": data["startup_cost"],
-            "total_investment": data["total_investment"],
+            "recovery_investment": data["recovery_investment"],
             "monthly_interest": data["monthly_interest"],
         }.items()
         if value is not None
@@ -1360,9 +1362,9 @@ def write_personalized_report(
             avg_sales_info["value"]
         )
     for row in data["scenarios"]:
-        if row.get("monthly_net_profit") is not None:
-            row["monthly_net_profit_display"] = _format_report_value(
-                row["monthly_net_profit"]
+        if row.get("monthly_cash_flow") is not None:
+            row["monthly_cash_flow_display"] = _format_report_value(
+                row["monthly_cash_flow"]
             )
     data["evidence_facts"] = _build_evidence_facts(data)
     if missing_simulation:
@@ -1402,8 +1404,8 @@ def write_personalized_report(
         "보수·평균·낙관 시나리오는 각각 별도 항목으로 만들지 말고, 회수기간 차이가 자금 여유와 상환 계획에 주는 의미를 "
         "비교하는 하나의 항목으로 작성하세요. 대출 부담·월 이자·장기 회수 기간이 같은 자금 계획을 설명한다면 "
         "그 시나리오 비교 항목에 합치고, 각 항목은 서로 다른 확인 행동을 제시할 때만 나누세요. "
-        "총투자금은 공시 창업비용과 입력 보증금·권리금의 합계입니다. 대출금은 총투자금의 조달 수단으로 별도 가산하지 않으며, "
-        "시뮬레이션에서는 대출금과 금리가 월 이자 비용에 반영됩니다. "
+        "회수 대상 투자비는 공시 창업비용과 입력 권리금의 합계입니다. 대출금은 회수 대상 투자비의 조달 수단으로 별도 가산하지 않으며, "
+        "시뮬레이션에서는 입력 월 임대료와 대출금·금리에 따른 월 이자가 월 현금흐름에서 차감됩니다. "
         "계약 해지·종료 비율은 비교 기준이 제공되지 않으면 높거나 낮다고 평가하지 말고, 폐업률이나 창업 실패율로 해석하지 마세요. "
         "제공된 비율과 해지·종료 사유 확인 필요성을 설명하세요. "
         "계약 해지·종료율과 해지 사유·위약금·종료 조건이 모두 계약 종료 전 확인이라는 같은 행동으로 이어지면 "

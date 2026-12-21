@@ -184,7 +184,7 @@ def preview_input_errors(raw):
     """Preview-only validation; production uses the simulation backend."""
     import math
     errors = []
-    for field, label in (("deposit", "보증금"), ("key_money", "권리금"),
+    for field, label in (("monthly_rent", "월 임대료"), ("key_money", "권리금"),
                          ("loan_amount", "대출금"), ("loan_rate", "대출 금리")):
         value = raw.get(field)
         if not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0 or (field == "loan_rate" and value > 100):
@@ -223,7 +223,7 @@ def _preview_simulation(diagnosis: dict, user_input: dict) -> dict:
             "payback_df": frame,
             "avg_sales_info": {"value": disc["avg_annual_sales"], "basis": "가상 전국 매출"},
             "scenarios": PAYBACK_SCENARIOS, "startup_cost": disc["startup_cost"],
-            "total_investment": disc["startup_cost"] + user_input["deposit"] + user_input["key_money"],
+            "recovery_investment": disc["startup_cost"] + user_input["key_money"],
             "monthly_interest": user_input["loan_amount"] * user_input["loan_rate"] / 1200,
             "warnings": [], "ok": True}
 
@@ -242,8 +242,8 @@ def _preview_report(diagnosis, simulation, user_input):
         ["가상 브랜드 진단: 영업이익률 -3.0%", "현재 투자 시뮬레이션 결과"], ["가맹점 지원의 구체적인 내용과 유지 조건은 무엇인가요?", "계약 기간과 갱신 조건은 어떻게 되나요?"])
     add("계약", "지정 구매 조건이 운영비에 어떤 영향을 줄 수 있을까요?",
         "가상 문서에서는 필수품목 구매 조건이 확인되었습니다. 공급가격이 상승하면 같은 매출에서도 남는 이익이 줄어들 수 있습니다. 실제 인상 여부나 인상 폭은 현재 자료로 확인할 수 없습니다.", ["가상 필수품목 구매 조건", "현재 시뮬레이션의 이익률 가정"], ["지정 품목과 공급가격 변경 기준은 무엇인가요?", "가격 변경 시 협의 절차가 있나요?"])
-    if user_input["deposit"] or user_input["key_money"]:
-        add("투자", "보증금과 권리금은 영업 종료 시 어떻게 회수할까요?", "보증금과 권리금은 초기 투자금에 포함됩니다. 보증금 반환이나 권리금 회수는 실제 임대차·양도 조건에 따라 달라지므로 계산된 회수 기간과 별도로 확인해야 합니다.", ["사용자가 입력한 보증금·권리금"], ["보증금 반환 조건은 무엇인가요?", "권리금 회수에 영향을 주는 계약 조건은 무엇인가요?"])
+    if user_input["monthly_rent"] or user_input["key_money"]:
+        add("투자", "월 고정비와 권리금이 회수 계획에 어떤 영향을 줄까요?", "월 임대료는 매달 현금흐름에서 차감되고 권리금은 회수 대상 투자비에 포함됩니다. 매출이 줄어드는 기간에도 이 비용을 감당할 수 있는지 확인해야 합니다.", ["사용자가 입력한 월 임대료·권리금"], ["월 임대료 외에 관리비와 추가 고정비는 얼마인가요?", "권리금 회수 가능성에 영향을 주는 계약 조건은 무엇인가요?"])
     if user_input["region"] != "전국":
         add("투자", "전국 평균매출을 창업 예정 지역에 적용해도 될까요?", "이 개발 모드에서는 가상 전국 매출을 사용합니다. 지역별 실제 매출 및 임차료가 다를 수 있으므로 지역 자료를 확인해 주세요.", ["가상 전국 평균매출"], ["창업 예정 지역의 평균매출과 임차료 자료를 확인할 수 있나요?"])
     return {"status":"mock", "report":{"summary":"[MOCK] 현재 투자 조건과 가상 브랜드 진단을 함께 살펴본 예시입니다. 초기 투자 부담, 본사의 영업손실 및 계약 조건이 실제 영업에 어떤 의미를 갖는지 확인하세요. 계산은 가정에 기반하며 실제 창업 결과를 예측하지 않습니다.", "review_items":items, "disclaimer":"법률·투자 자문이 아닌 참고 정보"}}

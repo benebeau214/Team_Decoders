@@ -221,6 +221,11 @@
 .fc-report-summary h3 {font-size:var(--fc-type-subheading);line-height:var(--fc-leading-heading);margin:0 0 12px;padding:0;}
 .fc-summary-grid .fc-level {font-size:27px;padding:7px 14px;}
 .fc-report-summary p {font-size:var(--fc-type-body);line-height:var(--fc-leading-body);color:#334155;margin:0 0 8px;white-space:pre-wrap;}
+.fc-summary-action {padding:0 0 14px;margin:0 0 14px;border-bottom:1px solid #dce4ed;}
+.fc-summary-action:last-child {padding-bottom:0;margin-bottom:0;border-bottom:0;}
+.fc-summary-action h4 {font-size:var(--fc-type-body);line-height:var(--fc-leading-heading);font-weight:700;color:#172033;margin:0 0 5px;padding:0;}
+.fc-report-summary .fc-summary-observation {margin:0 0 6px;color:#334155;}
+.fc-report-summary .fc-summary-next {margin:0;color:#123564;}
 .fc-report-summary .fc-stat-strip {border-bottom:1px solid #dce4ed;margin:0 0 18px;padding-bottom:16px;}
 .fc-report-toc {background:#f6f8fa;padding:20px 24px;border-radius:8px;margin:4px 0;}
 .fc-report-toc h3 {font-size:var(--fc-type-subheading);line-height:var(--fc-leading-heading);margin:0 0 12px;padding:0;color:#172033;}
@@ -1396,6 +1401,11 @@
   font-size: var(--fc-type-body) !important;
   line-height: var(--fc-leading-body) !important;
 }
+.st-key-diagnosis_documents [class*="st-key-document_card_"] .fc-clause-item h4 {
+  font-size: var(--fc-type-subheading) !important;
+  color: #123564 !important;
+  font-weight: 700 !important;
+}
 .st-key-diagnosis_documents [class*="st-key-document_card_"] [data-testid="stCaptionContainer"] p,
 .st-key-diagnosis_documents [class*="st-key-document_card_"] .fc-evidence-entry p {
   font-size: var(--fc-type-note) !important;
@@ -1530,10 +1540,15 @@
 .fc-fin-value {font-size:var(--fc-type-note);font-weight:700;fill:#172033;} .fc-fin-year {font-size:var(--fc-type-label);fill:#64748b;}
 .fc-fin-zero {stroke:#a52a2a;stroke-width:1;stroke-dasharray:4 4;} .fc-fin-zero-label {font-size:var(--fc-type-label);fill:#a52a2a;}
 .fc-fin-capital {display:grid;grid-template-columns:minmax(200px,1fr) minmax(0,2fr);gap:16px 32px;align-items:start;}
+.fc-fin-capital .fc-fin-head .fc-level {transform:translateY(25px);}
 .fc-fin-status {font-size:23px;line-height:34px;font-weight:700;letter-spacing:-.5px;margin:0;color:#172033;}
 .fc-fin-capital .fc-stat-strip strong.negative {color:#a52a2a;}
 .fc-fin-capital .fc-review-tip {margin-top:14px;}
-@media(max-width:700px) { .fc-fin-cards,.fc-fin-capital {grid-template-columns:1fr;} .fc-fin-card {padding:16px;} }
+@media(max-width:700px) {
+  .fc-fin-cards,.fc-fin-capital {grid-template-columns:1fr;}
+  .fc-fin-capital .fc-fin-head .fc-level {transform:none;}
+  .fc-fin-card {padding:16px;}
+}
 
 /* 01 재무 상태의 접기 4개: benchmark_guide와 같은 모양, 같은 간격 */
 .st-key-financial_guides { gap: 10px !important; margin-top: 4px !important; }
