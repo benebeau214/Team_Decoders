@@ -312,7 +312,7 @@ def benchmark_available(bench: dict, year) -> bool:
             and bench.get("mapping_status") in ("confirmed", "provisional"))
 
 
-def signal_html(signal: dict, year) -> str:
+def signal_html(signal: dict, year, compact: bool = False) -> str:
     item = str(signal.get("item", "지표"))
     tone, level, bench = benchmark_view(signal, year)
     raw = signal.get("value")
@@ -327,6 +327,10 @@ def signal_html(signal: dict, year) -> str:
         explanation = f"자기자본 100원당 부채 약 {number:,.2f}원이라는 의미입니다. " + explanation
     if item == "영업이익률" and number is not None:
         explanation = f"매출 100원당 약 {abs(number):,.2f}원의 {'영업손실' if number < 0 else '영업이익'}이 발생했다는 뜻입니다. " + explanation
+    if compact:  # value, level, benchmark and rule are already on the overview cards
+        return (f'<div class="fc-report-copy fc-signal-detail"><h4>{escape(meaning)}</h4><p>{escape(explanation)}</p>'
+                f'<p class="fc-metric-note"><b>판정 근거:</b> {escape(signal.get("reason") or "자료 확인 필요")}</p>'
+                f'<div class="fc-review-tip"><b>가맹점주라면 무엇을 확인해야 할까요?</b><p>{escape(tip)}</p></div></div>')
     comp = ""
     if str(bench.get("reference_year")) == str(year) and bench.get("mapping_status") in ("confirmed", "provisional"):
         for comparison_label, val in [("업종 종합값", bench.get("aggregate", bench.get("value") if bench.get("statistic") == "aggregate" else None)), ("업종 중위수", bench.get("median", bench.get("value") if bench.get("statistic") == "median" else None))]:
@@ -1406,11 +1410,12 @@ def show_analysis_warnings(warnings) -> None:
         '<div class="fc-analysis-notice" role="note">'
         f'<h3>분석 자료 확인 사항 ({len(messages)}건)</h3>'
         '<p>분석에 사용된 자료 및 비교 기준에 관한 주의사항입니다.</p>'
+        '<details class="fc-analysis-notice-details"><summary>자세히 보기</summary>'
         '<ul class="fc-analysis-notice-list">'
         + ''.join(f'<li>{escape(message)}</li>' for message in messages)
         + '</ul>'
         '<p class="fc-analysis-notice-foot">기업 자체의 위험 판정과는 구분하여 확인해 주세요.</p>'
-        '</div>',
+        '</details></div>',
         unsafe_allow_html=True,
     )
 
@@ -1439,6 +1444,125 @@ def contract_history(disclosure, brand: str, year: int) -> pd.DataFrame:
             "해지·종료 비율": calc_termination_rate(counts),
         })
     return pd.DataFrame(result, columns=columns)
+
+
+def financial_history(financials, brand: str, year: int) -> list[dict]:
+    """Ratios for up to three years; a missing or duplicated year stays None."""
+    from franchise_checkup.signals import calc_financial_ratios
+
+    required = {"brand", "year", "total_liabilities", "total_equity", "capital_stock", "revenue", "operating_income"}
+    if not isinstance(financials, pd.DataFrame) or not required.issubset(financials.columns):
+        return []
+    rows = financials.loc[financials["brand"].astype(str).str.strip() == brand]
+    years = pd.to_numeric(rows["year"], errors="coerce")
+    result = []
+    for reference in range(int(year) - 2, int(year) + 1):
+        matched = rows.loc[years == reference]
+        ratios = calc_financial_ratios(matched.iloc[0].to_dict()) if len(matched) == 1 else {}
+        result.append({"year": reference, "부채비율": ratios.get("debt_ratio"),
+                       "영업이익률": ratios.get("op_margin"), "자본잠식": ratios.get("capital_status")})
+    return result
+
+
+def _position_bar_html(item: str, value: float, aggregate: float) -> str:
+    """Brand dot and industry line over the same level bands the backend uses."""
+    if item == "부채비율":
+        low, high = 0.0, max(value, aggregate) * 1.4
+        bands = [(low, aggregate, "low", "낮음"), (aggregate, high, "medium", "보통")]
+    else:
+        low, high = min(-5.0, value * 1.3), max(value * 1.5, aggregate * 2)
+        bands = [(low, 0.0, "high", "높음(손실)"), (0.0, aggregate, "medium", "보통"), (aggregate, high, "low", "낮음")]
+    pos = lambda x: min(100.0, max(0.0, (x - low) / (high - low) * 100))
+    fills = "".join(f'<i class="fc-fin-band {tone}" style="left:{pos(a):.1f}%;width:{pos(b) - pos(a):.1f}%"></i>' for a, b, tone, _ in bands)
+    labels = "".join(f'<span class="{tone}" style="left:{(pos(a) + pos(b)) / 2:.1f}%">{label}</span>' for a, b, tone, label in bands)
+    return (f'<div class="fc-fin-bar"><div class="fc-fin-track">{fills}<i class="fc-fin-ref" style="left:{pos(aggregate):.1f}%"></i></div>'
+            f'<div class="fc-fin-labels"><b class="fc-fin-dot" style="left:{pos(value):.1f}%"></b>{labels}</div></div>')
+
+
+def _trend_svg_html(item: str, history: list[dict]) -> str:
+    points = [(i, finite(row.get(item))) for i, row in enumerate(history)]
+    known = [v for _, v in points if v is not None]
+    if len(known) < 2:
+        return '<p class="fc-fact">3개년 추이를 그릴 자료가 부족합니다.</p>'
+    lo, hi = min(known), max(known)
+    span = (hi - lo) or abs(hi) or 1.0
+    lo, hi = lo - span * 0.35, hi + span * 0.35
+    if min(known) < 0:
+        hi = max(hi, span * 0.25)
+    y = lambda v: 98 - (v - lo) / (hi - lo) * 70
+    x = lambda i: 40 + i * 120
+    drawn = [(i, v) for i, v in points if v is not None]
+    parts = []
+    if min(known) < 0 and 20 < y(0) < 112:
+        parts.append(f'<line x1="8" x2="312" y1="{y(0):.1f}" y2="{y(0):.1f}" class="fc-fin-zero"></line>'
+                     f'<text x="312" y="{y(0) - 5:.1f}" text-anchor="end" class="fc-fin-zero-label">0% (아래는 손실)</text>')
+    parts.append('<polyline points="' + " ".join(f"{x(i)},{y(v):.1f}" for i, v in drawn) + '" class="fc-fin-line"></polyline>')
+    for i, v in points:
+        year_text = str(history[i]["year"]) + "년"
+        if v is not None:
+            point_class = "fc-fin-point last" if i == len(points) - 1 else "fc-fin-point"
+            parts.append(f'<circle cx="{x(i)}" cy="{y(v):.1f}" r="5" class="{point_class}"></circle>'
+                         f'<text x="{x(i)}" y="{y(v) - 11:.1f}" text-anchor="middle" class="fc-fin-value">{escape(format_percent(v, 1))}</text>')
+        else:
+            year_text += " 자료 없음"
+        parts.append(f'<text x="{x(i)}" y="126" text-anchor="middle" class="fc-fin-year">{year_text}</text>')
+    label = item + " 3개년 추이: " + ", ".join(
+        str(row["year"]) + "년 " + (format_percent(v, 1) if v is not None else "자료 없음") for row, (_, v) in zip(history, points))
+    svg = "".join(parts)
+    return f'<p class="fc-fin-trend-title">3개년 추이</p><svg viewBox="0 0 320 132" class="fc-fin-trend" role="img" aria-label="{escape(label)}">{svg}</svg>'
+
+
+def financial_overview_html(signals: dict, year, fin_row: dict | None, history: list[dict]) -> str:
+    """Comparable ratios as cards, capital status on its own (no industry comparison)."""
+    rules = {"부채비율": "종합값 이하면 낮음, 초과하면 보통입니다. 상대 비교만으로 높음을 부여하지 않습니다.",
+             "영업이익률": "영업손실이면 높음, 비적자이면 종합값 이상은 낮음, 미만은 보통입니다."}
+    cards = []
+    for item in ("부채비율", "영업이익률"):
+        signal = signals.get(item, {"item": item})
+        if signal.get("level") == "해당 없음":
+            continue  # explained inside the capital card
+        tone, level, bench = benchmark_view(signal, year)
+        value = finite(signal.get("value"))
+        aggregate = finite(bench.get("aggregate", bench.get("value") if bench.get("statistic") == "aggregate" else None))
+        has_bench = value is not None and aggregate is not None and benchmark_available(bench, year)
+        compare = f'<span class="fc-fact">업종 종합값 {escape(format_percent(aggregate, 2))}</span>' if has_bench else '<span class="fc-fact">판정용 비교 기준 확인 필요</span>'
+        bar = _position_bar_html(item, value, aggregate) if has_bench else ""
+        cards.append(
+            f'<div class="fc-fin-card"><div class="fc-fin-head"><h4>{escape(item)}</h4><span class="fc-level {tone}">검토 필요도 {escape(level)}</span></div>'
+            f'<div class="fc-fin-number"><span class="fc-value">{escape(format_signal_value(item, signal.get("value")))}</span>{compare}</div>'
+            f'<p class="fc-fact">{escape(rules[item])}</p>{bar}<div class="fc-fin-trend-box">{_trend_svg_html(item, history)}</div></div>'
+        )
+    capital = signals.get("자본잠식", {"item": "자본잠식"})
+    cap_tone, cap_level, _ = benchmark_view(capital, year)
+    row = fin_row or {}
+    equity = finite(row.get("total_equity"))
+    amounts = [("자기자본", equity), ("자본금", finite(row.get("capital_stock"))), ("부채", finite(row.get("total_liabilities")))]
+    if equity is not None and equity <= 0:
+        amounts = [amounts[0], amounts[2]]  # capital stock is not the point once equity is gone
+    strip = "".join(
+        '<div><small>' + label + '</small><strong class="' + ("negative" if v is not None and v < 0 else "") + '">'
+        + escape(format_money(v)) + '</strong></div>' for label, v in amounts)
+    statuses = [format_signal_value("자본잠식", h.get("자본잠식")) for h in history if h.get("자본잠식") not in (None, "NA")]
+    trend_html = ""
+    if history and len(statuses) == len(history):
+        span = str(history[0]["year"]) + "~" + str(history[-1]["year"]) + "년"
+        trend = span + " 3년 모두 " + statuses[0] if len(set(statuses)) == 1 else span + ": " + " → ".join(statuses)
+        trend_html = '<p class="fc-fact">' + escape(trend) + '</p>'
+    debt_note = ""
+    if signals.get("부채비율", {}).get("level") == "해당 없음":
+        debt_note = ('<div class="fc-review-tip"><b>그래서 부채비율은 업종과 비교하지 않아요</b><p>부채비율은 부채 ÷ 자기자본이라, '
+                     '자기자본이 0 이하면 의미 있는 값이 나오지 않습니다. 부채 규모는 위 금액으로 확인하고, 판정은 자본 상태로 합니다.</p></div>')
+    capital_html = (
+        f'<h3 class="fc-fin-group">자본 상태</h3><div class="fc-fin-card fc-fin-capital"><div>'
+        f'<div class="fc-fin-head"><h4>자본잠식</h4><span class="fc-level {cap_tone}">검토 필요도 {escape(cap_level)}</span></div>'
+        f'<p class="fc-fin-status">{escape(format_signal_value("자본잠식", capital.get("value")))}</p>'
+        f'{trend_html}</div>'
+        f'<div><div class="fc-stat-strip">{strip}</div>{debt_note}</div></div>'
+    )
+    head = ('<div class="fc-fin-group-head"><h3 class="fc-fin-group">업종과 비교한 지표</h3>'
+            '<p class="fc-fact">● 이 브랜드 │ 같은 연도 업종 종합값(한국은행)</p></div>')
+    card_html = "".join(cards)
+    return f'<div class="fc-fin-overview">{head}<div class="fc-fin-cards">{card_html}</div>{capital_html}</div>'
 
 
 def show_contract_history(disclosure, brand: str, year: int) -> None:
@@ -1481,7 +1605,7 @@ def show_contract_history(disclosure, brand: str, year: int) -> None:
         st.caption("정보공개서의 연도별 자료입니다. 비율은 폐업률이 아니며, 업종 비교 기준이나 위험 판정을 나타내지 않습니다.")
 
 
-def show_diagnosis(diagnosis: dict, available: dict, disclosure=None) -> None:
+def show_diagnosis(diagnosis: dict, available: dict, disclosure=None, financials=None) -> None:
     year = diagnosis["year"]
     signals = {x.get("item"): x for x in diagnosis.get("signals", []) if isinstance(x, dict)}
     level = diagnosis.get("overall_level") or diagnosis.get("overall_review_priority") or "자료 확인 필요"
@@ -1516,9 +1640,13 @@ def show_diagnosis(diagnosis: dict, available: dict, disclosure=None) -> None:
     report_toc("보고서 목차", [("diagnosis-summary", "—", "핵심 진단 요약"), ("financials", "01", "본사의 재무 상태"), ("contracts", "02", "가맹점 계약 현황"), ("findings", "03", "가맹점주가 확인해야 할 사항"), ("sources", "04", "자료 출처와 분석 범위")])
     with st.container(key="diagnosis_financial"):
         diagnosis_heading("01", "본사의 재무 상태", "지표의 의미, 실제 수치, 비교 기준과 확인 사항을 살펴봅니다.", target="financials")
-        for item in ("부채비율", "자본잠식", "영업이익률"):
-            show_signal(signals.get(item, {"item": item}), year)
-        with st.container(key="benchmark_guide"):
+        history = financial_history(financials, diagnosis.get("brand", ""), year)
+        st.markdown(financial_overview_html(signals, year, diagnosis.get("fin_row"), history), unsafe_allow_html=True)
+        guides = st.container(key="financial_guides")  # one spacing/outline for all four expanders
+        for item in ("부채비율", "영업이익률", "자본잠식"):
+            with guides.expander(f"{item}은 무엇이고, 무엇을 확인해야 하나요?"):
+                st.markdown(signal_html(signals.get(item, {"item": item}), year, compact=True), unsafe_allow_html=True)
+        with guides.container(key="benchmark_guide"):
             with st.expander("비교 업종과 검토 필요도는 어떻게 정하나요?"):
                 st.markdown('<h4 class="fc-detail-heading">비교 업종 선정</h4>', unsafe_allow_html=True)
                 plain("가맹본부의 실제 사업과 수익구조를 바탕으로 비교 업종을 선정합니다. 프로젝트 자체 매핑이며 한국은행의 공식 개별 법인 분류가 아닙니다.")
@@ -2132,7 +2260,7 @@ def main() -> None:
                         st.rerun()
                 elif ss["current_view"] == "diagnosis":
                     with st.container(key="diagnosis_page"):
-                        show_diagnosis(diagnosis, available, tables.get("franchise_disclosure.csv"))
+                        show_diagnosis(diagnosis, available, tables.get("franchise_disclosure.csv"), tables.get("hq_financials.csv"))
                 st.divider()
                 st.caption(DISCLAIMER)
     scroll_top_if_requested()
