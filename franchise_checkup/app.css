@@ -1023,6 +1023,15 @@
   border-top: 1px solid #ead9af; padding-top: 10px;
   font-size: var(--fc-type-note); color: #805717;
 }
+.fc-analysis-notice-details { margin-top: 10px; }
+.fc-analysis-notice-details > summary {
+  display: inline-block; cursor: pointer; min-height: 24px;
+  font-size: var(--fc-type-note); font-weight: 700; color: #805717;
+}
+.fc-analysis-notice-details > summary::before { content: "▸ "; }
+.fc-analysis-notice-details[open] > summary::before { content: "▾ "; }
+.fc-analysis-notice-details > summary::-webkit-details-marker { display: none; }
+.fc-analysis-notice-details > summary:focus-visible { outline: 2px solid #805717; outline-offset: 2px; }
 @media(max-width:700px) { .fc-analysis-notice { padding: 14px 16px; } }
 
 

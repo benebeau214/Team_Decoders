@@ -1410,11 +1410,12 @@ def show_analysis_warnings(warnings) -> None:
         '<div class="fc-analysis-notice" role="note">'
         f'<h3>분석 자료 확인 사항 ({len(messages)}건)</h3>'
         '<p>분석에 사용된 자료 및 비교 기준에 관한 주의사항입니다.</p>'
+        '<details class="fc-analysis-notice-details"><summary>자세히 보기</summary>'
         '<ul class="fc-analysis-notice-list">'
         + ''.join(f'<li>{escape(message)}</li>' for message in messages)
         + '</ul>'
         '<p class="fc-analysis-notice-foot">기업 자체의 위험 판정과는 구분하여 확인해 주세요.</p>'
-        '</div>',
+        '</details></div>',
         unsafe_allow_html=True,
     )
 
