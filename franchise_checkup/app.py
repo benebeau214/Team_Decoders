@@ -1642,10 +1642,11 @@ def show_diagnosis(diagnosis: dict, available: dict, disclosure=None, financials
         diagnosis_heading("01", "본사의 재무 상태", "지표의 의미, 실제 수치, 비교 기준과 확인 사항을 살펴봅니다.", target="financials")
         history = financial_history(financials, diagnosis.get("brand", ""), year)
         st.markdown(financial_overview_html(signals, year, diagnosis.get("fin_row"), history), unsafe_allow_html=True)
+        guides = st.container(key="financial_guides")  # one spacing/outline for all four expanders
         for item in ("부채비율", "영업이익률", "자본잠식"):
-            with st.expander(f"{item}은 무엇이고, 무엇을 확인해야 하나요?"):
+            with guides.expander(f"{item}은 무엇이고, 무엇을 확인해야 하나요?"):
                 st.markdown(signal_html(signals.get(item, {"item": item}), year, compact=True), unsafe_allow_html=True)
-        with st.container(key="benchmark_guide"):
+        with guides.container(key="benchmark_guide"):
             with st.expander("비교 업종과 검토 필요도는 어떻게 정하나요?"):
                 st.markdown('<h4 class="fc-detail-heading">비교 업종 선정</h4>', unsafe_allow_html=True)
                 plain("가맹본부의 실제 사업과 수익구조를 바탕으로 비교 업종을 선정합니다. 프로젝트 자체 매핑이며 한국은행의 공식 개별 법인 분류가 아닙니다.")

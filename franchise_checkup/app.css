@@ -1420,3 +1420,19 @@
 .fc-fin-capital .fc-stat-strip strong.negative {color:#a52a2a;}
 .fc-fin-capital .fc-review-tip {margin-top:14px;}
 @media(max-width:700px) { .fc-fin-cards,.fc-fin-capital {grid-template-columns:1fr;} .fc-fin-card {padding:16px;} }
+
+/* 01 재무 상태의 접기 4개: benchmark_guide와 같은 모양, 같은 간격 */
+.st-key-financial_guides { gap: 10px !important; margin-top: 4px !important; }
+.st-key-financial_guides .st-key-benchmark_guide { margin: 0 !important; }
+.st-key-financial_guides [data-testid="stExpander"] { border: 0 !important; box-shadow: none !important; margin: 0 !important; }
+.st-key-diagnosis_page .st-key-financial_guides [data-testid="stExpander"] details {
+  border: 1px solid #dce4ed !important; border-radius: 7px !important; box-shadow: none !important; overflow: hidden;
+}
+.st-key-diagnosis_page .st-key-financial_guides [data-testid="stExpander"] summary {
+  border: 0 !important; box-shadow: none !important; background: #fff !important; padding: 12px 16px !important;
+}
+.st-key-diagnosis_page .st-key-financial_guides [data-testid="stExpander"] summary p {
+  font-size: var(--fc-type-body) !important; line-height: var(--fc-leading-body) !important; margin: 0 !important;
+}
+.st-key-diagnosis_page .st-key-financial_guides [data-testid="stExpander"] details[open] > summary { border-bottom: 1px solid #dce4ed !important; }
+.st-key-diagnosis_page .st-key-financial_guides [data-testid="stExpanderDetails"] { border: 0 !important; padding: 16px 18px !important; }
