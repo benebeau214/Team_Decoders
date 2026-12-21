@@ -1436,3 +1436,28 @@
 }
 .st-key-diagnosis_page .st-key-financial_guides [data-testid="stExpander"] details[open] > summary { border-bottom: 1px solid #dce4ed !important; }
 .st-key-diagnosis_page .st-key-financial_guides [data-testid="stExpanderDetails"] { border: 0 !important; padding: 16px 18px !important; }
+
+/* Streamlit 기본 p·strong 크기가 카드 글씨를 덮지 않도록 고정 */
+.st-key-diagnosis_financial .fc-fin-overview p.fc-fact,
+.st-key-diagnosis_financial .fc-fin-overview span.fc-fact {
+  font-size: var(--fc-type-note) !important; line-height: var(--fc-leading-note) !important; color: #64748b; margin: 0 !important;
+}
+.st-key-diagnosis_financial .fc-fin-overview .fc-fin-trend-title {
+  font-size: var(--fc-type-note) !important; line-height: var(--fc-leading-note) !important; margin: 0 0 2px !important;
+}
+.st-key-diagnosis_financial .fc-fin-overview .fc-fin-status {
+  font-size: 23px !important; line-height: 34px !important; margin: 0 !important;
+}
+.st-key-diagnosis_financial .fc-fin-overview .fc-stat-strip small {
+  font-size: var(--fc-type-note) !important; line-height: var(--fc-leading-note) !important;
+}
+.st-key-diagnosis_financial .fc-fin-overview .fc-stat-strip strong {
+  font-size: 23px !important; line-height: 34px !important;
+}
+.st-key-diagnosis_financial .fc-fin-overview .fc-review-tip b,
+.st-key-diagnosis_financial .fc-fin-overview .fc-review-tip p {
+  font-size: var(--fc-type-body) !important; line-height: var(--fc-leading-body) !important;
+}
+.st-key-diagnosis_financial .fc-fin-overview .fc-value {
+  font-size: 30px !important; line-height: 1.35 !important; margin: 0 !important;
+}
