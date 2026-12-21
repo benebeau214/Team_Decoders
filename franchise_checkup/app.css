@@ -1377,3 +1377,37 @@
     width:100%!important;min-width:0!important;flex:none!important;
   }
 }
+
+/* 01 본사의 재무 상태: 업종 비교 카드와 자본 상태 (색·크기는 위 .fc-level·.fc-value·.fc-stat-strip 기준) */
+.fc-fin-overview {display:flex;flex-direction:column;gap:14px;margin:6px 0 4px;color:#172033;}
+.fc-fin-group-head {display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:6px;}
+.fc-fin-group-head .fc-fact {margin:0;}
+.fc-fin-group {font-size:var(--fc-type-group);line-height:var(--fc-leading-heading);font-weight:700;margin:6px 0 0;padding:0;color:#172033;}
+.fc-fin-cards {display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:18px;}
+.fc-fin-card {background:#fff;border:1px solid #dce4ed;border-radius:8px;padding:20px 24px;display:flex;flex-direction:column;gap:10px;min-width:0;}
+.fc-fin-card .fc-fact {margin:0;}
+.fc-fin-head {display:flex;justify-content:space-between;align-items:center;gap:10px;}
+.fc-fin-head h4 {font-size:var(--fc-type-subheading);line-height:var(--fc-leading-heading);font-weight:700;margin:0;padding:0;}
+.fc-fin-number {display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 12px;}
+.fc-fin-number .fc-value {margin:0;}
+.fc-fin-bar {padding-top:2px;}
+.fc-fin-track {position:relative;height:12px;border-radius:6px;overflow:hidden;background:#eef2f6;}
+.fc-fin-band {position:absolute;top:0;bottom:0;}
+.fc-fin-band.low {background:#cfe8d9;} .fc-fin-band.medium {background:#fbe3b8;} .fc-fin-band.high {background:#f6cfcf;}
+.fc-fin-ref {position:absolute;top:0;bottom:0;width:2px;background:#172033;}
+.fc-fin-labels {position:relative;height:22px;}
+.fc-fin-labels span {position:absolute;top:4px;transform:translateX(-50%);font-size:var(--fc-type-label);font-weight:700;white-space:nowrap;}
+.fc-fin-labels span.low {color:#16643c;} .fc-fin-labels span.medium {color:#92550b;} .fc-fin-labels span.high {color:#a52a2a;}
+.fc-fin-dot {position:absolute;top:-14px;width:16px;height:16px;margin-left:-8px;border-radius:50%;background:#123564;border:2px solid #fff;box-sizing:border-box;}
+.fc-fin-trend-box {border-top:1px solid #dce4ed;padding-top:12px;}
+.fc-fin-trend-title {font-size:var(--fc-type-note);font-weight:600;color:#334155;margin:0 0 2px;}
+.fc-fin-trend {display:block;width:100%;max-height:160px;}
+.fc-fin-line {fill:none;stroke:#123564;stroke-width:2.5;stroke-linejoin:round;stroke-linecap:round;}
+.fc-fin-point {fill:#fff;stroke:#123564;stroke-width:2;} .fc-fin-point.last {fill:#123564;}
+.fc-fin-value {font-size:13px;font-weight:700;fill:#172033;} .fc-fin-year {font-size:12px;fill:#64748b;}
+.fc-fin-zero {stroke:#a52a2a;stroke-width:1;stroke-dasharray:4 4;} .fc-fin-zero-label {font-size:11px;fill:#a52a2a;}
+.fc-fin-capital {display:grid;grid-template-columns:minmax(200px,1fr) minmax(0,2fr);gap:16px 32px;align-items:start;}
+.fc-fin-status {font-size:23px;line-height:34px;font-weight:700;letter-spacing:-.5px;margin:0;color:#172033;}
+.fc-fin-capital .fc-stat-strip strong.negative {color:#a52a2a;}
+.fc-fin-capital .fc-review-tip {margin-top:14px;}
+@media(max-width:700px) { .fc-fin-cards,.fc-fin-capital {grid-template-columns:1fr;} .fc-fin-card {padding:16px;} }
