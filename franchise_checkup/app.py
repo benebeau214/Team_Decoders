@@ -16,6 +16,18 @@ import streamlit as st
 import streamlit.components.v1 as components
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+BRAND_LOGO_DIR = Path(__file__).resolve().parent / "assets" / "brand_logos"
+BRAND_LOGOS = {
+    "공차": "gongcha.png",
+    "컴포즈커피": "compose.png",
+    "도미노피자": "dominos.png",
+    "투썸플레이스": "twosome.png",
+    "이디야커피": "ediya.png",
+    "메가MGC커피": "mega_mgc.png",
+    "빽다방": "paik.png",
+    "카페베네": "caffe_bene.png",
+    "명륜진사갈비": "myeongryun.png",
+}
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
@@ -33,6 +45,15 @@ METRICS = ("부채비율", "영업이익률", "자본잠식", "계약 해지율"
 
 def escape(value) -> str:
     return html.escape(str(value), quote=True)
+
+
+def brand_logo_path(brand: str) -> Path | None:
+    """Return a bundled logo for a supported brand without guessing filenames."""
+    filename = BRAND_LOGOS.get(str(brand).strip())
+    if not filename:
+        return None
+    path = BRAND_LOGO_DIR / filename
+    return path if path.is_file() else None
 
 
 def finite(value) -> float | None:
@@ -230,13 +251,23 @@ def show_explore(backend: Backend, tables: dict, available: dict) -> None:
                 for col, brand in zip(cols, filtered[start:start+3]):
                     with col:
                         key = hashlib.sha256(str(brand).encode()).hexdigest()[:20]
-                        # Button label supports limited Markdown; escape its control characters.
-                        label = "".join("\\" + ch if ch in "\\`*_[]!<>~" else ch for ch in str(brand))
-                        if st.button(label, key=f"ui_brand_{key}", use_container_width=True,
-                                     disabled=not (available["diagnosis"] or available["simulation"]), help=f"{brand} 브랜드 진단 보기"):
-                            state_ops.select_brand(st.session_state, brand)
-                            request_scroll_top()
-                            st.rerun()
+                        with st.container(key=f"brand_card_{key}", border=True):
+                            logo = brand_logo_path(str(brand))
+                            if logo:
+                                st.image(str(logo), width="stretch")
+                            else:
+                                initial = escape(str(brand).strip()[:1] or "?")
+                                st.markdown(
+                                    f'<div class="fc-brand-logo-placeholder" aria-hidden="true">{initial}</div>',
+                                    unsafe_allow_html=True,
+                                )
+                            # Button label supports limited Markdown; escape its control characters.
+                            label = "".join("\\" + ch if ch in "\\`*_[]!<>~" else ch for ch in str(brand))
+                            if st.button(label, key=f"ui_brand_{key}", use_container_width=True,
+                                         disabled=not (available["diagnosis"] or available["simulation"]), help=f"{brand} 브랜드 진단 보기"):
+                                state_ops.select_brand(st.session_state, brand)
+                                request_scroll_top()
+                                st.rerun()
         # Figma-style feature guide; only features in the current MVP are advertised.
         st.markdown(
             '<section class="fc-home-guide" aria-label="서비스 이용 안내">'

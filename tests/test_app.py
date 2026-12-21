@@ -10,6 +10,22 @@ from franchise_checkup.ui_backend import Backend
 def test_money(value,expected):
     assert app.format_money(value)==expected
 
+
+def test_supported_brand_logos_are_bundled():
+    expected = {
+        "공차", "컴포즈커피", "도미노피자", "투썸플레이스", "이디야커피",
+        "메가MGC커피", "빽다방", "카페베네", "명륜진사갈비",
+    }
+    assert set(app.BRAND_LOGOS) == expected
+    for brand in expected:
+        path = app.brand_logo_path(brand)
+        assert path is not None
+        assert path.is_file()
+
+
+def test_unknown_brand_uses_logo_fallback():
+    assert app.brand_logo_path("데모 카페") is None
+
 def test_preview_navigation(monkeypatch):
     monkeypatch.setenv('UI_PREVIEW','true')
     calls = dict(diagnosis=0, simulation=0, report=0, prepare_simulation=0)

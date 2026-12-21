@@ -382,6 +382,120 @@
   .st-key-diagnosis_sources .st-key-benchmark_sources {margin-top:12px;}
 }
 
+/* Home brand cards: equal logo stage with the brand name centered below it. */
+.st-key-home_catalog [class*="st-key-brand_card_"] {
+  min-height:252px;
+  box-sizing:border-box;
+  padding:22px 20px 16px!important;
+  border:1px solid #e2e8f0!important;
+  border-radius:12px!important;
+  background:#fff;
+  transition:border-color .15s,box-shadow .15s,transform .15s;
+}
+.st-key-home_catalog [class*="st-key-brand_card_"]:hover {
+  border-color:#8ca2bd!important;
+  box-shadow:0 8px 22px rgba(18,53,100,.08);
+  transform:translateY(-1px);
+}
+.st-key-home_catalog [class*="st-key-brand_card_"] [data-testid="stImage"],
+.st-key-home_catalog [class*="st-key-brand_card_"] [data-testid="stImageContainer"] {
+  display:flex!important;
+  align-items:center!important;
+  justify-content:center!important;
+  width:100%!important;
+  max-width:100%!important;
+  height:148px;
+  min-height:148px;
+  max-height:148px;
+  margin:0 auto!important;
+  overflow:hidden;
+}
+.st-key-home_catalog [class*="st-key-brand_card_"] [data-testid="stImage"] > div,
+.st-key-home_catalog [class*="st-key-brand_card_"] [data-testid="stImage"] figure,
+.st-key-home_catalog [class*="st-key-brand_card_"] [data-testid="stImageContainer"] > div {
+  display:flex!important;
+  align-items:center!important;
+  justify-content:center!important;
+  width:100%!important;
+  max-width:100%!important;
+  margin:0 auto!important;
+}
+.st-key-home_catalog [class*="st-key-brand_card_"] [data-testid="stImageContainer"] > img,
+.st-key-home_catalog [class*="st-key-brand_card_"] [data-testid="stImage"] img {
+  display:block;
+  width:min(100%,230px)!important;
+  height:118px!important;
+  max-width:230px!important;
+  min-height:0!important;
+  max-height:118px!important;
+  margin:auto!important;
+  object-fit:contain!important;
+  object-position:center!important;
+}
+.st-key-home_catalog [class*="st-key-brand_card_"] [data-testid="stFullScreenFrame"] > div[width] {
+  width:100%!important;
+  max-width:100%!important;
+}
+.fc-brand-logo-placeholder {
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  width:100%;
+  height:148px;
+  color:#315d90;
+  background:#f3f6fa;
+  border-radius:8px;
+  font-size:42px;
+  line-height:1;
+  font-weight:750;
+}
+.st-key-home_catalog [class*="st-key-brand_card_"] [class*="st-key-ui_brand_"] button {
+  display:flex!important;
+  align-items:center!important;
+  justify-content:center!important;
+  min-height:52px!important;
+  padding:8px 10px!important;
+  gap:0!important;
+  text-align:center!important;
+  background:transparent!important;
+  border:0!important;
+  border-radius:7px!important;
+  box-shadow:none!important;
+}
+.st-key-home_catalog [class*="st-key-brand_card_"] [class*="st-key-ui_brand_"] button:hover:not(:disabled) {
+  background:#f3f6fa!important;
+  color:#123564!important;
+}
+.st-key-home_catalog [class*="st-key-brand_card_"] [class*="st-key-ui_brand_"] button::before,
+.st-key-home_catalog [class*="st-key-brand_card_"] [class*="st-key-ui_brand_"] button::after {
+  content:none!important;
+  display:none!important;
+}
+.st-key-home_catalog [class*="st-key-brand_card_"] [class*="st-key-ui_brand_"] button [data-testid="stMarkdownContainer"],
+.st-key-home_catalog [class*="st-key-brand_card_"] [class*="st-key-ui_brand_"] button p {
+  width:100%;
+  margin:0!important;
+  text-align:center!important;
+}
+.st-key-home_catalog [class*="st-key-brand_card_"] [class*="st-key-ui_brand_"] button p {
+  font-size:19px!important;
+  line-height:1.4!important;
+  font-weight:700!important;
+  letter-spacing:-.025em!important;
+}
+@media(max-width:640px) {
+  .st-key-home_catalog [class*="st-key-brand_card_"] {min-height:220px;padding:16px 14px 12px!important;}
+  .st-key-home_catalog [class*="st-key-brand_card_"] [data-testid="stImage"],
+  .st-key-home_catalog [class*="st-key-brand_card_"] [data-testid="stImageContainer"],
+  .fc-brand-logo-placeholder {height:124px;}
+  .st-key-home_catalog [class*="st-key-brand_card_"] [data-testid="stImage"],
+  .st-key-home_catalog [class*="st-key-brand_card_"] [data-testid="stImageContainer"] {
+    min-height:124px;max-height:124px;
+  }
+  .st-key-home_catalog [class*="st-key-brand_card_"] [data-testid="stImageContainer"] > img,
+  .st-key-home_catalog [class*="st-key-brand_card_"] [data-testid="stImage"] img {height:100px!important;max-height:100px!important;}
+}
+
 
 /* V11 — diagnosis-only section rhythm and source appendix. */
 .st-key-diagnosis_page { --fc-diagnosis-section-space: 56px; }
