@@ -222,7 +222,7 @@ python -m pytest tests/test_data_loader.py tests/test_payback.py tests/test_sign
 |---|---|---|
 | pytest 자동 테스트 | `main 32fcdb2` 기준 **447개 전체 통과** | [tests/pytest_result_final.txt](tests/pytest_result_final.txt) |
 | 수동 E2E 시나리오 | E2E-01~12, **12개 모두 Pass** | [docs/e2e_final_record.md](docs/e2e_final_record.md) |
-| 15주차 팀 간 교차 테스트 | 이슈 목록과 조치 내역 | [docs/cross_test_week15.md](docs/cross_test_week15.md) |
+| 15주차 팀 간 교차 테스트 | 이슈 목록과 조치 내역 | [docs/15주차 교차테스트 반영 내역.md](docs/15주차%20교차테스트%20반영%20내역.md) |
 
 수동 E2E는 정상 흐름, 경계·오입력, 외부 장애(LLM 오류·Timeout·JSON 오류),
 상태 유지, 프롬프트 인젝션, 배포 스모크를 모두 포함합니다. 시나리오의 입력과
@@ -396,4 +396,3 @@ Streamlit은 위젯의 값이 변경될 때마다 앱을 다시 실행하므로,
   AI 맞춤 보고서를 구현했습니다.
 - 투자 조건 입력을 보증금에서 월 임대료로 바꿨습니다.
 - pytest 447개 전체 통과, 수동 E2E 12개 Pass, 보안 최종 감사를 마쳤습니다.
-- 제출 체크리스트: [제출_체크리스트/week15_제출_체크리스트.md](제출_체크리스트/week15_제출_체크리스트.md)
