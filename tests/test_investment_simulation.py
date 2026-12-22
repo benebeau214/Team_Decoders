@@ -15,7 +15,7 @@ from franchise_checkup.pipeline import (
 
 BRAND = "테스트브랜드"
 YEAR = 2024
-BASE_COLUMNS = ["scenario", "monthly_net_profit", "payback_months", "uncertain"]
+BASE_COLUMNS = ["scenario", "monthly_cash_flow", "payback_months", "uncertain"]
 
 
 def _tables(
@@ -78,7 +78,7 @@ def _user_input(**overrides) -> dict[str, object]:
     user = {
         "brand": BRAND,
         "region": "서울",
-        "deposit": 2000.0,
+        "monthly_rent": 0.0,
         "key_money": 3000.0,
         "loan_amount": 0.0,
         "loan_rate": 0.0,
@@ -151,7 +151,7 @@ def test_run_investment_simulation_normal_returns_three_scenarios_with_status():
     )
 
     assert set(result) == {
-        "ok", "payback_df", "avg_sales_info", "total_investment",
+        "ok", "payback_df", "avg_sales_info", "recovery_investment",
         "monthly_interest", "errors",
     }
     assert result["ok"] is True
@@ -159,9 +159,9 @@ def test_run_investment_simulation_normal_returns_three_scenarios_with_status():
     df = result["payback_df"]
     assert list(df.columns) == BASE_COLUMNS + ["status"]
     assert df["scenario"].tolist() == ["보수", "평균", "낙관"]
-    assert df["payback_months"].tolist() == [187.5, 75.0, 41.7]
+    assert df["payback_months"].tolist() == [162.5, 65.0, 36.1]
     assert _statuses(result) == ["long_term", "long_term", "recoverable"]
-    assert result["total_investment"] == 15000.0
+    assert result["recovery_investment"] == 13000.0
     assert result["monthly_interest"] == 0.0
 
 
@@ -207,8 +207,8 @@ def test_condition_change_recalculates_without_llm(monkeypatch):
     assert before["ok"] is True and after["ok"] is True
     assert after["monthly_interest"] > before["monthly_interest"]
     assert (
-        after["payback_df"]["monthly_net_profit"].tolist()
-        != before["payback_df"]["monthly_net_profit"].tolist()
+        after["payback_df"]["monthly_cash_flow"].tolist()
+        != before["payback_df"]["monthly_cash_flow"].tolist()
     )
 
 
@@ -225,27 +225,27 @@ def test_zero_loan_and_zero_rate_gives_zero_interest():
 
 
 def test_exactly_60_months_is_recoverable():
-    # 월매출 2500, 평균 마진 10% -> 월 순이익 250, 총투자 15000 -> 정확히 60개월
+    # 월매출 2500, 평균 마진 10% -> 월 현금흐름 250, 회수 대상 투자비 15000 -> 정확히 60개월
     data = prepare_simulation_data(_tables(seoul_sales=30000.0), BRAND)
 
-    result = run_investment_simulation(data, _user_input())
+    result = run_investment_simulation(data, _user_input(key_money=5000.0))
 
     assert result["payback_df"].loc[1, "payback_months"] == 60.0
     assert _statuses(result)[1] == "recoverable"
 
 
 def test_over_60_months_is_long_term():
-    # 위와 같은 조건에서 보수 시나리오: 월 순이익 100 -> 150개월
+    # 위와 같은 조건에서 보수 시나리오: 월 현금흐름 100 -> 130개월
     data = prepare_simulation_data(_tables(seoul_sales=30000.0), BRAND)
 
     result = run_investment_simulation(data, _user_input())
 
-    assert result["payback_df"].loc[0, "payback_months"] == 150.0
+    assert result["payback_df"].loc[0, "payback_months"] == 130.0
     assert _statuses(result)[0] == "long_term"
 
 
 def test_non_positive_profit_is_unrecoverable_and_other_scenarios_kept():
-    # 월 이자 200: 보수는 음수, 평균은 정확히 0 -> 회수 불가, 낙관은 93.8개월
+    # 월 이자 200: 보수는 음수, 평균은 정확히 0 -> 회수 불가, 낙관은 81.2개월
     result = run_investment_simulation(
         prepare_simulation_data(_tables(), BRAND),
         _user_input(loan_amount=40000.0, loan_rate=6.0),
@@ -253,7 +253,7 @@ def test_non_positive_profit_is_unrecoverable_and_other_scenarios_kept():
 
     assert result["ok"] is True
     assert _statuses(result) == ["unrecoverable", "unrecoverable", "long_term"]
-    assert result["payback_df"].loc[2, "payback_months"] == 93.8
+    assert result["payback_df"].loc[2, "payback_months"] == 81.2
 
 
 # 4. 예외·방어
@@ -278,7 +278,7 @@ def test_startup_cost_nan_returns_data_error_not_unrecoverable():
 
     assert result["ok"] is False
     assert result["payback_df"] is None
-    assert result["total_investment"] is None
+    assert result["recovery_investment"] is None
     assert [(e["source"], e["field"]) for e in result["errors"]] == [
         ("data", "startup_cost")
     ]
@@ -298,8 +298,8 @@ def test_missing_regional_and_national_sales_returns_data_error():
     assert [(e["source"], e["field"]) for e in result["errors"]] == [
         ("data", "avg_annual_sales")
     ]
-    # 매출과 무관한 총투자금은 계산된다.
-    assert result["total_investment"] == 15000.0
+    # 매출과 무관한 회수 대상 투자비는 계산된다.
+    assert result["recovery_investment"] == 13000.0
 
 
 def test_empty_region_returns_input_error():
@@ -319,13 +319,13 @@ def test_empty_region_returns_input_error():
 def test_multiple_input_errors_are_collected_at_once():
     result = run_investment_simulation(
         prepare_simulation_data(_tables(), BRAND),
-        _user_input(deposit=-1.0, loan_rate=150.0),
+        _user_input(monthly_rent=-1.0, loan_rate=150.0),
     )
 
     assert result["ok"] is False
     assert result["payback_df"] is None
     assert {(e["source"], e["field"]) for e in result["errors"]} == {
-        ("input", "deposit"),
+        ("input", "monthly_rent"),
         ("input", "loan_rate"),
     }
     # 입력 오류가 있어도 계산 가능한 값은 채운다.

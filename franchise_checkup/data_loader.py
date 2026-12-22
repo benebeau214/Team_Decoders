@@ -507,7 +507,7 @@ def validate_user_input(raw: dict) -> dict:
     required_keys = (
         "brand",
         "region",
-        "deposit",
+        "monthly_rent",
         "key_money",
         "loan_amount",
         "loan_rate",
@@ -529,7 +529,7 @@ def validate_user_input(raw: dict) -> dict:
         raise ValueError("region must be a non-empty string")
 
     normalized_values = {}
-    for key in ("deposit", "key_money", "loan_amount", "loan_rate"):
+    for key in ("monthly_rent", "key_money", "loan_amount", "loan_rate"):
         value = raw[key]
         if isinstance(value, bool):
             raise ValueError(f"{key} must be a finite number")
@@ -541,7 +541,7 @@ def validate_user_input(raw: dict) -> dict:
             raise ValueError(f"{key} must be a finite number")
         normalized_values[key] = numeric_value
 
-    for key in ("deposit", "key_money", "loan_amount"):
+    for key in ("monthly_rent", "key_money", "loan_amount"):
         if normalized_values[key] < 0:
             raise ValueError(f"{key} must be at least 0")
     if not 0 <= normalized_values["loan_rate"] <= 100:

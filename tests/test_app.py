@@ -10,6 +10,43 @@ from franchise_checkup.ui_backend import Backend
 def test_money(value,expected):
     assert app.format_money(value)==expected
 
+
+def test_supported_brand_logos_are_bundled():
+    expected = {
+        "공차", "컴포즈커피", "도미노피자", "투썸플레이스", "이디야커피",
+        "메가MGC커피", "빽다방", "카페베네", "명륜진사갈비",
+    }
+    assert set(app.BRAND_LOGOS) == expected
+    for brand in expected:
+        path = app.brand_logo_path(brand)
+        assert path is not None
+        assert path.is_file()
+
+
+def test_unknown_brand_uses_logo_fallback():
+    assert app.brand_logo_path("데모 카페") is None
+
+
+def test_diagnosis_summary_turns_comparison_into_follow_up_action():
+    signals = {
+        "부채비율": {
+            "item": "부채비율", "level": "보통", "value": 248.49,
+            "reason": "부채비율은 248.49%로, 업종 종합값 104.50%보다 높습니다.",
+        }
+    }
+    rendered = app.diagnosis_summary_html(signals, {})
+    assert "다음 확인:" in rendered
+    assert "최근 3개년 부채비율 추이" in rendered
+    assert "단기차입금" in rendered
+    assert "영업현금흐름" in rendered
+
+
+def test_operating_loss_summary_asks_for_loss_cause_and_plan():
+    guidance = app.signal_summary_guidance({"item": "영업이익률", "level": "높음", "value": -3.2})
+    assert "영업손실" in guidance
+    assert "적자 원인" in guidance
+    assert "수익성 개선 계획" in guidance
+
 def test_preview_navigation(monkeypatch):
     monkeypatch.setenv('UI_PREVIEW','true')
     calls = dict(diagnosis=0, simulation=0, report=0, prepare_simulation=0)
@@ -51,16 +88,16 @@ def test_two_invalid_fields_and_no_stale_report(monkeypatch):
     at.button(key="ui_next_simulation").click().run()
     at.button(key="ui_generate_report").click().run()
     at.button(key="ui_edit_conditions").click().run()
-    at.text_input(key="ui_invest_"+digest[:12]+"_deposit_text").set_value("-100")
+    at.text_input(key="ui_invest_"+digest[:12]+"_monthly_rent_text").set_value("-100")
     at.number_input(key="ui_invest_"+digest[:12]+"_loan_rate").set_value(150.0)
     at.run()
     assert not at.exception
-    assert at.text_input(key="ui_invest_"+digest[:12]+"_deposit_text").value == "0"
+    assert at.text_input(key="ui_invest_"+digest[:12]+"_monthly_rent_text").value == "0"
     assert len(at.session_state["simulation_errors"]) == 1
     assert at.session_state["simulation_result"] is None
     assert at.session_state["report_result"] is None
     assert at.session_state["brand_diagnosis"] is not None
-    assert not any("보증금" in e.value for e in at.error)
+    assert not any("월 임대료" in e.value for e in at.error)
     assert any("금리" in e.value for e in at.error)
 
 
@@ -71,7 +108,7 @@ def test_investment_number_inputs_stop_at_zero(monkeypatch):
     at.button(key="ui_brand_"+digest[:20]).click().run()
     at.button(key="ui_next_simulation").click().run()
 
-    for field in ("deposit", "key_money", "loan_amount"):
+    for field in ("monthly_rent", "key_money", "loan_amount"):
         widget = at.text_input(key="ui_invest_"+digest[:12]+"_"+field+"_text")
         widget.set_value("-1")
     rate = at.number_input(key="ui_invest_"+digest[:12]+"_loan_rate")
@@ -80,7 +117,7 @@ def test_investment_number_inputs_stop_at_zero(monkeypatch):
 
     at.run()
     assert not at.exception
-    for field in ("deposit", "key_money", "loan_amount"):
+    for field in ("monthly_rent", "key_money", "loan_amount"):
         assert at.text_input(key="ui_invest_"+digest[:12]+"_"+field+"_text").value == "0"
     assert at.number_input(key="ui_invest_"+digest[:12]+"_loan_rate").value == 0.0
 
@@ -100,12 +137,12 @@ def test_amount_format_and_logo_navigation(monkeypatch):
     digest = hashlib.sha256("데모 카페".encode()).hexdigest()
     at.button(key="ui_brand_"+digest[:20]).click().run()
     at.button(key="ui_next_simulation").click().run()
-    at.text_input(key="ui_invest_"+digest[:12]+"_deposit_text").set_value("3000").run()
+    at.text_input(key="ui_invest_"+digest[:12]+"_monthly_rent_text").set_value("300").run()
     assert not at.exception
-    assert at.text_input(key="ui_invest_"+digest[:12]+"_deposit_text").value == "3,000"
-    assert at.session_state["user_input"]["deposit"] == 3000
+    assert at.text_input(key="ui_invest_"+digest[:12]+"_monthly_rent_text").value == "300"
+    assert at.session_state["user_input"]["monthly_rent"] == 300
     assert at.session_state["user_input"]["region"] == "서울특별시"
-    at.text_input(key="ui_invest_"+digest[:12]+"_deposit_text").set_value("3.5").run()
+    at.text_input(key="ui_invest_"+digest[:12]+"_monthly_rent_text").set_value("3.5").run()
     assert not at.exception
     assert at.session_state["simulation_result"] is None
     assert any("정수 금액" in error.value for error in at.error)
@@ -159,7 +196,7 @@ def test_not_applicable_is_not_missing_data():
 
 def test_structured_report_rendering(monkeypatch):
     monkeypatch.setenv("UI_PREVIEW", "true")
-    factor = "총투자금 중 자기자본과 대출금의 비중에 따라 장기 회수 기간과 상환 부담을 어떻게 확인해야 할까요?"
+    factor = "회수 대상 투자비와 대출금의 비중에 따라 장기 회수 기간과 상환 부담을 어떻게 확인해야 할까요?"
     def report(self, *args):
         return {"status": "mock", "report": {"summary": {"headline": "개인별 요약", "common_risks": ["공통 확인 사항"]},
                 "review_items": [{"category": "투자", "factor": factor, "impact": "상환 일정을 확인하세요.",
@@ -309,10 +346,10 @@ def test_simulation_chart_distinguishes_long_term_and_unrecoverable(monkeypatch)
     # The rounded display may be 60.0 even though the original period was
     # just over 60 months. The chart must use the supplied backend status.
     frame = pd.DataFrame([
-        {"scenario": "보수", "monthly_net_profit": 66.3, "payback_months": 1108.0, "status": "long_term"},
-        {"scenario": "평균", "monthly_net_profit": 100, "payback_months": 60.0, "status": "long_term"},
-        {"scenario": "낙관", "monthly_net_profit": 200, "payback_months": 54.6, "status": "recoverable"},
-        {"scenario": "손실", "monthly_net_profit": -1, "payback_months": float("nan"), "status": "unrecoverable"},
+        {"scenario": "보수", "monthly_cash_flow": 66.3, "payback_months": 1108.0, "status": "long_term"},
+        {"scenario": "평균", "monthly_cash_flow": 100, "payback_months": 60.0, "status": "long_term"},
+        {"scenario": "낙관", "monthly_cash_flow": 200, "payback_months": 54.6, "status": "recoverable"},
+        {"scenario": "손실", "monthly_cash_flow": -1, "payback_months": float("nan"), "status": "unrecoverable"},
     ])
     app.show_simulation({"payback_df": frame})
     assert len(charts) == 1

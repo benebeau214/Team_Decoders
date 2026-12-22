@@ -21,7 +21,7 @@ def calls():
 
 
 def conditions(brand="A", loan_rate=5.0):
-    return dict(brand=brand, region="경기도", deposit=3000.0, key_money=2000.0,
+    return dict(brand=brand, region="경기도", monthly_rent=300.0, key_money=2000.0,
                 loan_amount=7000.0, loan_rate=loan_rate, user_type="예비")
 
 
@@ -30,7 +30,7 @@ def report_data():
 
 
 def result(brand="A", year=2025):
-    return {"ok": True, "brand": brand, "year": year, "payback_df": pd.DataFrame({"scenario": ["보수", "평균", "낙관"], "monthly_net_profit": [0, 100, 200], "payback_months": [float("nan"), 50, 25], "uncertain": [True, False, False], "status": ["unrecoverable", "recoverable", "recoverable"]})}
+    return {"ok": True, "brand": brand, "year": year, "payback_df": pd.DataFrame({"scenario": ["보수", "평균", "낙관"], "monthly_cash_flow": [0, 100, 200], "payback_months": [float("nan"), 50, 25], "uncertain": [True, False, False], "status": ["unrecoverable", "recoverable", "recoverable"]})}
 
 
 def prepare(s, calls):
@@ -201,7 +201,7 @@ def test_key_includes_year_region_and_all_conditions():
     base = conditions()
     key = u.make_current_report_key("A", 2025, base)
     assert key != u.make_current_report_key("A", 2024, base)
-    for field, value in [("region", "서울"), ("deposit", 1.0), ("key_money", 1.0), ("loan_amount", 1.0), ("loan_rate", 1.0)]:
+    for field, value in [("region", "서울"), ("monthly_rent", 1.0), ("key_money", 1.0), ("loan_amount", 1.0), ("loan_rate", 1.0)]:
         assert key != u.make_current_report_key("A", 2025, {**base, field: value})
     with pytest.raises(ValueError):
         u.make_current_report_key("B", 2025, base)
@@ -281,9 +281,9 @@ def test_invalid_two_fields_clears_previous_report(state, calls):
     _, simulate, report = prepare(state, calls)
     u.ensure_simulation(state, conditions(), simulate)
     u.request_report(state, report)
-    errors = [dict(source="input",field="deposit",message="보증금 오류"),
+    errors = [dict(source="input",field="monthly_rent",message="월 임대료 오류"),
               dict(source="input",field="loan_rate",message="금리 오류")]
-    u.ensure_simulation(state, {**conditions(), "deposit": -100, "loan_rate":150},
+    u.ensure_simulation(state, {**conditions(), "monthly_rent": -100, "loan_rate":150},
                         lambda *a: {"ok":False,"errors":errors,"payback_df":None})
     assert state["simulation_errors"] == errors
     assert state["simulation_result"] is None and state["report_result"] is None

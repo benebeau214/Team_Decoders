@@ -103,7 +103,7 @@ def _user_input() -> dict[str, object]:
     return {
         "brand": BRAND,
         "region": "서울",
-        "deposit": 2000.0,
+        "monthly_rent": 0.0,
         "key_money": 3000.0,
         "loan_amount": 0.0,
         "loan_rate": 0.0,
@@ -177,7 +177,7 @@ def test_run_checkup_normal_path_returns_expected_values_and_keys():
     assert result["clause_text"] == "계약 조항 원문"
     assert result["avg_sales_info"] == {"value": 24000.0, "basis": "서울"}
     assert result["payback_df"]["scenario"].tolist() == ["보수", "평균", "낙관"]
-    assert result["payback_df"]["monthly_net_profit"].tolist() == [
+    assert result["payback_df"]["monthly_cash_flow"].tolist() == [
         80.0,
         200.0,
         360.0,

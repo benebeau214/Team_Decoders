@@ -72,7 +72,7 @@ def test_validate_normal():
     raw = {
         "brand": "A브랜드",
         "region": "서울",
-        "deposit": 2000,
+        "monthly_rent": 200,
         "key_money": 3000,
         "loan_amount": 1000,
         "loan_rate": 5.0,
@@ -81,7 +81,7 @@ def test_validate_normal():
 
     result = validate_user_input(raw)
 
-    assert result["deposit"] == 2000.0
+    assert result["monthly_rent"] == 200.0
     assert result["loan_rate"] == 5.0
     assert result["user_type"] == "예비"
 
@@ -90,7 +90,7 @@ def test_validate_boundary():
     raw = {
         "brand": "A브랜드",
         "region": "서울",
-        "deposit": 0,
+        "monthly_rent": 0,
         "key_money": 0,
         "loan_amount": 0,
         "loan_rate": 0,
@@ -99,7 +99,7 @@ def test_validate_boundary():
 
     result = validate_user_input(raw)
 
-    assert result["deposit"] == 0.0
+    assert result["monthly_rent"] == 0.0
     assert result["key_money"] == 0.0
     assert result["loan_amount"] == 0.0
     assert result["loan_rate"] == 0.0
@@ -109,7 +109,7 @@ def test_validate_exception():
     raw = {
         "brand": "A브랜드",
         "region": "서울",
-        "deposit": -1000,
+        "monthly_rent": -1000,
         "key_money": 3000,
         "loan_amount": 1000,
         "loan_rate": 5.0,

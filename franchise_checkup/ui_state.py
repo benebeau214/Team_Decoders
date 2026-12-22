@@ -7,8 +7,8 @@ from collections.abc import Callable, MutableMapping
 from typing import Any
 
 logger = logging.getLogger(__name__)
-INPUT_FIELDS = ("brand", "region", "deposit", "key_money", "loan_amount", "loan_rate", "user_type")
-REPORT_CACHE_VERSION = 6
+INPUT_FIELDS = ("brand", "region", "monthly_rent", "key_money", "loan_amount", "loan_rate", "user_type")
+REPORT_CACHE_VERSION = 7
 DEFAULTS = {
     "tables": None, "load_error": None, "current_view": "explore",
     "benchmark_tables": None, "investment_view": "simulation", "simulation_errors": None,
@@ -178,7 +178,7 @@ def ensure_simulation(state: MutableMapping, user_input: dict, calculate: Callab
             state["simulation_errors"] = result.get("errors")
             state["simulation_error"] = "투자 조건 또는 계산 자료를 확인해 주세요."
             return
-        required = {"scenario", "monthly_net_profit", "payback_months", "status"}
+        required = {"scenario", "monthly_cash_flow", "payback_months", "status"}
         frame = result.get("payback_df") if isinstance(result, dict) else None
         if (not isinstance(result, dict) or result.get("ok") is not True
                 or result.get("brand") != brand_data["brand"] or result.get("year") != brand_data["year"]

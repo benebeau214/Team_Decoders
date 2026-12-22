@@ -37,14 +37,14 @@ def personal_inputs():
             "status": ["unrecoverable", "long_term", "recoverable"],
         }),
         "avg_sales_info": {"value": 24000.0, "basis": "경기도"},
-        "total_investment": 15000,
+        "recovery_investment": 12000,
         "monthly_interest": 30.333333333333332,
         "errors": [],
     }
     conditions = {
         "brand": "테스트 브랜드",
         "region": "경기도",
-        "deposit": 3000,
+        "monthly_rent": 300,
         "key_money": 2000,
         "loan_amount": 7000,
         "loan_rate": 5.2,
@@ -79,10 +79,10 @@ def test_personal_report_schema_validation_and_prompt(personal_inputs, personal_
     assert data["user_input"] == {**personal_inputs[2], "user_type": "예비"}
     assert [row["payback_months"] for row in data["scenarios"]] == [None, 75.5, 25.0]
     assert [row["status"] for row in data["scenarios"]] == ["unrecoverable", "long_term", "recoverable"]
-    for key in ("avg_sales_info", "total_investment", "monthly_interest"):
+    for key in ("avg_sales_info", "recovery_investment", "monthly_interest"):
         assert data[key] == personal_inputs[1][key]
     assert data["display_values"]["monthly_interest"] == "30.33"
-    assert data["display_values"]["total_investment"] == "15,000"
+    assert data["display_values"]["recovery_investment"] == "12,000"
     assert data["uncertain_months"] == 60
     assert "unrecoverable은 회수 불가" in prompt
     assert "long_term은 uncertain_months 기준 초과" in prompt
@@ -119,18 +119,18 @@ def test_personal_report_supplies_investment_composition_and_rate_guidance(
     instructions, payload = prompt.split("<analysis_data>", 1)
     data = json.loads(unescape(payload.removesuffix("</analysis_data>")))
     assert data["startup_cost"] == 10000
-    assert data["total_investment"] == 15000
+    assert data["recovery_investment"] == 12000
     assert data["user_input"]["loan_amount"] == 7000
     facts = list(data["evidence_facts"].values())
     assert "공시 창업비용: 10,000만 원" in facts
     assert any(
-        "계산된 총투자금: 15,000만 원" in fact
-        and "공시 창업비용 + 입력 보증금 + 권리금" in fact
+        "계산된 회수 대상 투자비: 12,000만 원" in fact
+        and "공시 창업비용 + 입력 권리금" in fact
         and "대출금은 자금 조달 수단이므로 별도 가산하지 않음" in fact
         for fact in facts
     )
-    assert "대출금은 총투자금의 조달 수단으로 별도 가산하지 않으며" in instructions
-    assert "대출금과 금리가 월 이자 비용에 반영" in instructions
+    assert "대출금은 회수 대상 투자비의 조달 수단으로 별도 가산하지 않으며" in instructions
+    assert "월 임대료와 대출금·금리에 따른 월 이자가 월 현금흐름에서 차감" in instructions
     assert "비교 기준이 제공되지 않으면 높거나 낮다고 평가하지 말고" in instructions
     assert "폐업률이나 창업 실패율로 해석하지 마세요" in instructions
 
@@ -605,7 +605,7 @@ def test_personal_report_accepts_equivalent_money_unit(personal_inputs, personal
 
 
 def test_personal_report_accepts_compound_eok_and_manwon(personal_inputs, personal_response):
-    personal_response["review_items"][0]["evidence"] = "계산된 총투자금 1억 5,000만 원"
+    personal_response["review_items"][0]["evidence"] = "계산된 회수 대상 투자비 1억 2,000만 원"
 
     result = write_personalized_report(
         *personal_inputs,
@@ -627,8 +627,8 @@ def test_personal_report_accepts_supplied_average_sales(personal_inputs, persona
 
 
 def test_personal_report_accepts_supplied_monthly_profit(personal_inputs, personal_response):
-    personal_inputs[1]["payback_df"]["monthly_net_profit"] = [100.0, 200.5, 300.0]
-    personal_response["review_items"][0]["evidence"] = "평균 월 예상 순이익 200.5만 원"
+    personal_inputs[1]["payback_df"]["monthly_cash_flow"] = [100.0, 200.5, 300.0]
+    personal_response["review_items"][0]["evidence"] = "평균 월 예상 현금흐름 200.5만 원"
 
     result = write_personalized_report(
         *personal_inputs,
@@ -754,7 +754,7 @@ def test_personal_report_fallback_has_same_schema(personal_inputs, personal_resp
     assert "보수 회수 불가" in evidence
     assert "평균 75.5개월 (60개월 초과)" in evidence
     assert "입력 대출금 7,000만 원, 연 금리 5.2%, 계산된 월 이자 약 30.33만 원" in report["review_items"][0]["evidence"]
-    assert "계산된 총투자금 15,000만 원" in evidence
+    assert "계산된 회수 대상 투자비 12,000만 원" in evidence
     validated = write_personalized_report(*personal_inputs, Mock(return_value=json.dumps(report)))
     assert validated == {"status": "success", "report": report}
 
@@ -1099,7 +1099,7 @@ def test_write_report_with_shared_mock(monkeypatch, user_type, expected_checklis
             [
                 {
                     "scenario": "평균",
-                    "monthly_net_profit": 100,
+                    "monthly_cash_flow": 100,
                     "payback_months": 50,
                     "uncertain": False,
                 }
